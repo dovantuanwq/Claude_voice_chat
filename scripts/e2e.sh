@@ -14,5 +14,6 @@ sleep 5
 adb logcat -c
 adb shell am instrument -w -r $APP.test/androidx.test.runner.AndroidJUnitRunner | tee test-output.txt
 adb logcat -d > logcat.txt
+grep -E "ClaudeVoiceBench" logcat.txt
 grep -E " ClaudeVoice:" logcat.txt | grep -v ClaudeVoiceTest | tail -150
 grep -q "^OK (" test-output.txt || grep -q "OK ([0-9]* test" test-output.txt

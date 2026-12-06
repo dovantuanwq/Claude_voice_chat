@@ -15,6 +15,13 @@ get "$B/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx" app/s
 for w in fangjun-sr-1 fangjun-sr-2 fangjun-sr-3 fangjun-test-sr-1 fangjun-test-sr-2 leijun-sr-1 leijun-test-sr-1 leijun-test-sr-2 liudehua-test-sr-1; do
   get "$B/speaker-recongition-models/$w.wav" "app/src/androidTest/assets/$w.wav"
 done
+# Candidate models, compared by the androidTest ModelBenchmark (test APK only).
+if [ "${BENCH_MODELS:-0}" = 1 ]; then
+  for m in wespeaker_en_voxceleb_resnet34 wespeaker_en_voxceleb_CAM++ 3dspeaker_speech_campplus_sv_en_voxceleb_16k \
+           3dspeaker_speech_eres2net_sv_en_voxceleb_16k nemo_en_titanet_small 3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced; do
+    get "$B/speaker-recongition-models/$m.onnx" "app/src/androidTest/assets/bench-$m.onnx"
+  done
+fi
 # If the AAR doesn't ship the Kotlin API classes, add the matching sources.
 if ! unzip -p app/libs/sherpa-onnx.aar classes.jar 2>/dev/null | python3 -c "import sys,zipfile,io; z=zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())); sys.exit(0 if any(n.startswith('com/k2fsa/sherpa/onnx/Vad') for n in z.namelist()) else 1)"; then
   echo "AAR has no Kotlin API classes: fetching sources"
