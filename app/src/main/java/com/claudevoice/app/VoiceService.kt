@@ -90,7 +90,6 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
     private var silentRetries = 0
 
     // Reading-aloud progress for the current reply.
-    private var spokenLen = 0
     private var pendingUtterances = 0
     private var responseDone = true
     private var utteranceSeq = 0
@@ -943,7 +942,7 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
             toastLabel("Chưa bật Trợ năng cho Claude Voice")
             return
         }
-        spokenLen = 0
+        reader.reset()
         pendingUtterances = 0
         responseDone = false
         setState(State.WAITING)
@@ -971,14 +970,14 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         toastLabel(message, 5000)
     }
 
-    /** Speaks the not-yet-spoken part of [full]; while streaming, only up to the last full sentence. */
+    private val reader = ReplyReader()
+
+    /** Speaks the sentences of [full] not read yet; while streaming, only finished sentences. */
     private fun speakNew(full: String, final: Boolean) {
-        val rest = full.substring(min(spokenLen, full.length))
-        val cut = if (final) rest.length else TextCleaner.lastSentenceEnd(rest)
-        if (cut <= 0) return
-        spokenLen += cut
+        val newText = reader.next(full, final)
+        if (newText.isEmpty()) return
         val lang = Prefs.lang(this)
-        val clean = TextCleaner.forSpeech(rest.substring(0, cut), Prefs.skipCode(this), lang)
+        val clean = TextCleaner.forSpeech(newText, Prefs.skipCode(this), lang)
         if (clean.isBlank()) return
         spokenLog.add(clean)
         Logbook.add("speak: ${clean.take(80)}")
