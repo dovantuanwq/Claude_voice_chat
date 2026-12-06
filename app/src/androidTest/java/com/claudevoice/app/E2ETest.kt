@@ -162,4 +162,34 @@ class E2ETest {
             .count { it.groupValues[1] == it.groupValues[2] }
         assertEquals("live ERROR_CLIENT seen:\n$log", 0, liveClientErrors)
     }
+
+    /** The Claude app's private recogniser must never be used (it always fails for other apps). */
+    @Test
+    fun d_claudeRecognizerExcluded() {
+        startVoiceService()
+        var list: List<android.content.ComponentName?> = emptyList()
+        inst.runOnMainSync { list = VoiceService.instance!!.candidates() }
+        Log.i("ClaudeVoiceTest", "candidates: $list")
+        assertFalse("candidates: $list", list.any { it?.packageName == ClaudeBridgeService.CLAUDE_PKG })
+    }
+
+    /**
+     * Seen on a real phone: Google's speech service answers ERROR_INSUFFICIENT_PERMISSIONS (9) when
+     * *it* lacks the mic. We hold the mic, so this must rotate to another service, not give up.
+     */
+    @Test
+    fun e_servicePermissionErrorRotates() {
+        startVoiceService()
+        openFakeClaude()
+        inst.runOnMainSync {
+            val s = VoiceService.instance!!
+            s.startListening()
+            s.onRecognitionError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS)
+        }
+        Thread.sleep(1500)
+        val log = Logbook.text()
+        assertTrue("log:\n$log", log.contains("recognizer rotate (service lacks mic permission)"))
+        // Let any retry settle so later tests start clean.
+        waitFor(40000, "listening to end") { VoiceService.instance!!.state != VoiceService.State.LISTENING }
+    }
 }

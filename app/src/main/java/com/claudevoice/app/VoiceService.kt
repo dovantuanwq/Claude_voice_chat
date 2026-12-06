@@ -339,9 +339,11 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
      * Recognition services to try, best first: the one that last worked, then Google's
      * (phone makers' services often lack Vietnamese), then the others, then the system default (null).
      */
-    private fun candidates(): List<ComponentName?> {
+    internal fun candidates(): List<ComponentName?> {
         val installed = packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
             .map { ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }
+            // The Claude app ships its own recogniser that only serves Claude (always ERROR_CLIENT for us).
+            .filter { it.packageName != ClaudeBridgeService.CLAUDE_PKG && it.packageName != packageName }
         val saved = Prefs.recognizer(this)
         val sorted = installed.sortedBy {
             when {
@@ -470,12 +472,26 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         rotations = 0
         candidateIndex = 0
         endSession()
-        toastLabel(
-            "Máy chưa nhận được giọng tiếng Việt. Cài/cập nhật app \"Google\" trên Play Store " +
-                "(và tải gói Tiếng Việt trong Speech Recognition & Synthesis).", 9000
-        )
+        val msg = when {
+            servicesMissingMic.isNotEmpty() ->
+                "Bộ nhận giọng nói của Google chưa có quyền Micro. Mở app Claude Voice, bấm " +
+                    "\"Cấp quyền micro cho bộ nhận giọng nói Google\"."
+            !hasGoogleApp() ->
+                "Máy chưa nhận được giọng tiếng Việt. Cài app \"Google\" (biểu tượng chữ G) trên Play Store."
+            else ->
+                "Máy chưa nhận được giọng tiếng Việt. Cập nhật app \"Google\" trên Play Store."
+        }
+        Logbook.add("recognizer: all failed; missing mic=$servicesMissingMic googleApp=${hasGoogleApp()}")
+        servicesMissingMic.clear()
+        toastLabel(msg, 10000)
         return false
     }
+
+    /** Recognition-service packages that reported ERROR_INSUFFICIENT_PERMISSIONS although we hold the mic. */
+    private val servicesMissingMic = HashSet<String>()
+
+    private fun hasGoogleApp(): Boolean =
+        packageManager.getLaunchIntentForPackage("com.google.android.googlequicksearchbox") != null
 
     /** The current service works: remember it for next time. */
     private fun recognizerWorks() {
@@ -554,8 +570,16 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
                 handler.postDelayed(retryListening, 600)
             }
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
-                endSession()
-                toastLabel("Thiếu quyền micro")
+                if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                ) {
+                    // We have the mic: it is the recognition service's own app that lacks it.
+                    currentCandidate()?.let { servicesMissingMic.add(it.packageName) }
+                    rotateRecognizer("service lacks mic permission")
+                } else {
+                    endSession()
+                    toastLabel("Claude Voice chưa có quyền micro")
+                }
             }
             else -> {
                 setState(State.IDLE)

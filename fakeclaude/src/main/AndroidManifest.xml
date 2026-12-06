@@ -8,5 +8,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- Like the real Claude app: a private recogniser that rejects other apps (ERROR_CLIENT). -->
+        <service android:name=".PrivateRecognitionService" android:exported="true">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

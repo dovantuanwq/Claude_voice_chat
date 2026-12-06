@@ -29,9 +29,15 @@ import android.widget.Toast
 /** Setup screen: permissions, settings, start/stop the floating bubble. */
 class MainActivity : Activity() {
 
+    companion object {
+        /** Google packages that provide speech recognition: Speech Services, then the Google app. */
+        val GOOGLE_SPEECH_PKGS = listOf("com.google.android.tts", "com.google.android.googlequicksearchbox")
+    }
+
     private lateinit var col: LinearLayout
     private lateinit var micStatus: TextView
     private lateinit var overlayStatus: TextView
+    private lateinit var googleMicStatus: TextView
     private lateinit var a11yStatus: TextView
     private lateinit var claudeStatus: TextView
     private lateinit var startBtn: Button
@@ -80,6 +86,16 @@ class MainActivity : Activity() {
             val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
             requestPermissions(perms.toTypedArray(), 1)
+        }
+        googleMicStatus = note("")
+        button("Cấp quyền micro cho bộ nhận giọng nói Google") {
+            val pkg = GOOGLE_SPEECH_PKGS.firstOrNull { isInstalled(it) }
+            if (pkg == null) {
+                toast("Chưa cài \"Nhận dạng và tổng hợp giọng nói của Google\" trên Play Store")
+            } else {
+                toast("Vào Quyền › Micro › Cho phép")
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
+            }
         }
         overlayStatus = note("")
         button("Cho phép hiển thị trên ứng dụng khác") {
@@ -198,10 +214,27 @@ class MainActivity : Activity() {
     private fun hasA11y() = ClaudeBridgeService.instance != null
     private fun hasClaude() = packageManager.getLaunchIntentForPackage(ClaudeBridgeService.CLAUDE_PKG) != null
 
+    private fun isInstalled(pkg: String) = try {
+        packageManager.getPackageInfo(pkg, 0); true
+    } catch (e: PackageManager.NameNotFoundException) {
+        false
+    }
+
+    /** Google speech packages that are installed but lack the microphone permission. */
+    private fun googleSpeechMissingMic(): List<String> = GOOGLE_SPEECH_PKGS.filter {
+        isInstalled(it) && packageManager.checkPermission(Manifest.permission.RECORD_AUDIO, it) !=
+            PackageManager.PERMISSION_GRANTED
+    }
+
     private fun mark(ok: Boolean, t: String) = (if (ok) "✅ " else "❌ ") + t
 
     private fun refresh() {
         micStatus.text = mark(hasMic(), "Micro")
+        val anyGoogle = GOOGLE_SPEECH_PKGS.any { isInstalled(it) }
+        googleMicStatus.text = mark(
+            anyGoogle && googleSpeechMissingMic().isEmpty(),
+            if (anyGoogle) "Bộ nhận giọng nói Google có quyền micro" else "Chưa cài bộ nhận giọng nói của Google"
+        )
         overlayStatus.text = mark(hasOverlay(), "Hiển thị trên ứng dụng khác")
         a11yStatus.text = mark(hasA11y(), "Trợ năng Claude Voice")
         claudeStatus.text = mark(hasClaude(), "Đã cài app Claude")
