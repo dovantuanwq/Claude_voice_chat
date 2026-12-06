@@ -348,7 +348,8 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
     // A fresh SpeechRecognizer is created for every listening session and callbacks from older
     // sessions are ignored: a late ERROR_CLIENT from a cancelled session must never hit the new one.
 
-    private var recSession = 0
+    internal var recSession = 0
+        private set
     private var readyForSpeech = false
     private var candidateIndex = 0
     private var rotations = 0
@@ -584,11 +585,13 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         override fun onPartialResults(partial: Bundle?) {
             if (!live()) return
             val t = partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-            if (!t.isNullOrBlank()) showLabel(t)
+            if (!t.isNullOrBlank()) onPartial(id, t)
         }
 
         override fun onResults(results: Bundle?) {
             if (!live()) return
+            handler.removeCallbacks(partialEndpoint)
+            lastPartial = ""
             recognizerWorks()
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
             Logbook.add("results #$id: ${text ?: "(empty)"}")
@@ -603,6 +606,41 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
             if (!live()) return
             onRecognitionError(error)
         }
+    }
+
+    // ---------------------------------------------------------------- end of speech
+
+    private var lastPartial = ""
+    private var partialSession = 0
+
+    /**
+     * Google decides the sentence is over only after the *sound* goes quiet, so background
+     * noise can keep it listening for many seconds. We end it ourselves when the recognised
+     * *words* stop changing for the pause the user chose (noise produces no new words),
+     * and almost at once after the end phrase ("OK Claude").
+     */
+    internal fun onPartial(id: Int, text: String) {
+        if (id != recSession || state != State.LISTENING) return
+        showLabel(if (wakeCollecting) "📝 $wakeBuffer $text" else text)
+        if (!continuous) return // push-to-talk ends on release
+        // The same words again (noise, re-scoring) don't restart the pause.
+        if (text == lastPartial && id == partialSession) return
+        lastPartial = text
+        partialSession = id
+        handler.removeCallbacks(partialEndpoint)
+        val quick = wakeMode && KeywordMatcher.find(text, KeywordMatcher.parseList(Prefs.wakeEnd(this))) != null
+        handler.postDelayed(partialEndpoint, if (quick) 500L else Prefs.silenceMs(this).toLong())
+    }
+
+    private val partialEndpoint = Runnable {
+        if (partialSession != recSession || state != State.LISTENING || lastPartial.isBlank()) return@Runnable
+        val text = lastPartial.trim()
+        Logbook.add("results #$partialSession (words stopped changing): $text")
+        stopRecognizer()
+        lastPartial = ""
+        recognizerWorks()
+        silentRetries = 0
+        onHeard(text)
     }
 
     internal fun onRecognitionError(error: Int) {

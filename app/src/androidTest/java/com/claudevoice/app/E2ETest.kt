@@ -300,4 +300,43 @@ class E2ETest {
             inst.runOnMainSync { VoiceService.instance?.stopOwnerGuard() }
         }
     }
+
+    /** Background noise keeps Google listening; we end once the words stop changing. */
+    @Test
+    fun i_endsWhenWordsStopChanging() {
+        startVoiceService()
+        openFakeClaude()
+        Prefs.setMode(ctx, Prefs.MODE_CONTINUOUS)
+        Prefs.setWakeWords(ctx, true)
+        Prefs.setSilenceMs(ctx, 1500)
+        try {
+            var id = 0
+            inst.runOnMainSync { val s = VoiceService.instance!!; s.startListening(); id = s.recSession }
+            fun partial(t: String) = inst.runOnMainSync { VoiceService.instance!!.onPartial(id, t) }
+            partial("Claude ơi")
+            Thread.sleep(800)
+            partial("Claude ơi kể chuyện")
+            Thread.sleep(800)
+            partial("Claude ơi kể chuyện cười")
+            // Same words again (noise): must not restart the pause.
+            Thread.sleep(700); partial("Claude ơi kể chuyện cười")
+            val t0 = System.currentTimeMillis()
+            waitFor(4000, "ended by stable words") { Logbook.text().contains("(words stopped changing): Claude ơi kể chuyện cười") }
+            val waited = System.currentTimeMillis() - t0
+            assertTrue("ended too late: ${waited}ms", waited < 1500)
+            assertTrue(VoiceService.instance!!.isCollecting)
+
+            // End phrase: finish almost immediately.
+            waitFor(5000, "listening again") { VoiceService.instance!!.state == VoiceService.State.LISTENING }
+            inst.runOnMainSync { id = VoiceService.instance!!.recSession }
+            val t1 = System.currentTimeMillis()
+            partial("nhé OK Claude")
+            waitFor(10000, "sent") { Logbook.text().contains("bridge send: kể chuyện cười nhé") }
+            assertTrue("end phrase slow: ${System.currentTimeMillis() - t1}ms", System.currentTimeMillis() - t1 < 1500)
+            waitFor(90000, "reply finished") { VoiceService.instance!!.state == VoiceService.State.IDLE }
+        } finally {
+            Prefs.setSilenceMs(ctx, 1500)
+            Prefs.setMode(ctx, Prefs.MODE_PUSH)
+        }
+    }
 }
