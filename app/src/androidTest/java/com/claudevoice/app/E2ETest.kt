@@ -79,7 +79,8 @@ class E2ETest {
     }
 
     private fun shell(ui: UiAutomation, cmd: String) {
-        ui.executeShellCommand(cmd).close()
+        // Read the output fully so the command has finished before we continue.
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(cmd)).use { it.readBytes() }
         Thread.sleep(300)
     }
 
