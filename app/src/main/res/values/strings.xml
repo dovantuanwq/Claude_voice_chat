@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Claude Voice</string>
+    <string name="accessibility_desc">Cho phép Claude Voice điền câu bạn nói vào ô chat của app Claude, bấm gửi và đọc câu trả lời trên màn hình. Chỉ hoạt động với app Claude, không thu thập dữ liệu.</string>
+</resources>

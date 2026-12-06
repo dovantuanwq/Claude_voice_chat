@@ -1,0 +1,51 @@
+package com.claudevoice.app
+
+import android.content.Context
+import android.content.SharedPreferences
+
+/** All user settings, stored in SharedPreferences. */
+object Prefs {
+    const val MODE_PUSH = "push"
+    const val MODE_CONTINUOUS = "continuous"
+
+    const val DEFAULT_SEND_REGEX = "(?i)(send|gửi|submit)"
+    const val DEFAULT_STOP_REGEX = "(?i)(stop|dừng)"
+
+    private fun sp(c: Context): SharedPreferences =
+        c.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    fun mode(c: Context): String = sp(c).getString("mode", MODE_PUSH) ?: MODE_PUSH
+    fun setMode(c: Context, v: String) = sp(c).edit().putString("mode", v).apply()
+
+    /** BCP-47 tag used for both speech recognition and TTS. */
+    fun lang(c: Context): String = sp(c).getString("lang", "vi-VN") ?: "vi-VN"
+    fun setLang(c: Context, v: String) = sp(c).edit().putString("lang", v).apply()
+
+    fun speechRate(c: Context): Float = sp(c).getFloat("rate", 1.1f)
+    fun setSpeechRate(c: Context, v: Float) = sp(c).edit().putFloat("rate", v).apply()
+
+    fun autoRead(c: Context): Boolean = sp(c).getBoolean("autoRead", true)
+    fun setAutoRead(c: Context, v: Boolean) = sp(c).edit().putBoolean("autoRead", v).apply()
+
+    /** Skip code blocks when reading aloud (useful for Claude Code). */
+    fun skipCode(c: Context): Boolean = sp(c).getBoolean("skipCode", true)
+    fun setSkipCode(c: Context, v: Boolean) = sp(c).edit().putBoolean("skipCode", v).apply()
+
+    fun sendRegex(c: Context): String =
+        sp(c).getString("sendRegex", null)?.takeIf { it.isNotBlank() } ?: DEFAULT_SEND_REGEX
+    fun setSendRegex(c: Context, v: String) = sp(c).edit().putString("sendRegex", v).apply()
+
+    fun stopRegex(c: Context): String =
+        sp(c).getString("stopRegex", null)?.takeIf { it.isNotBlank() } ?: DEFAULT_STOP_REGEX
+    fun setStopRegex(c: Context, v: String) = sp(c).edit().putString("stopRegex", v).apply()
+
+    fun lastDump(c: Context): String = sp(c).getString("lastDump", "") ?: ""
+    fun setLastDump(c: Context, v: String) = sp(c).edit().putString("lastDump", v).apply()
+
+    fun bubbleX(c: Context): Int = sp(c).getInt("bx", 24)
+    fun bubbleY(c: Context): Int = sp(c).getInt("by", 400)
+    fun setBubblePos(c: Context, x: Int, y: Int) = sp(c).edit().putInt("bx", x).putInt("by", y).apply()
+
+    fun safeRegex(pattern: String, fallback: String): Regex =
+        try { Regex(pattern) } catch (e: Exception) { Regex(fallback) }
+}

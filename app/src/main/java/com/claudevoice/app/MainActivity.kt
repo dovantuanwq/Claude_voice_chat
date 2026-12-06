@@ -1,0 +1,226 @@
+package com.claudevoice.app
+
+import android.Manifest
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.View
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import android.widget.Toast
+
+/** Setup screen: permissions, settings, start/stop the floating bubble. */
+class MainActivity : Activity() {
+
+    private lateinit var col: LinearLayout
+    private lateinit var micStatus: TextView
+    private lateinit var overlayStatus: TextView
+    private lateinit var a11yStatus: TextView
+    private lateinit var claudeStatus: TextView
+    private lateinit var startBtn: Button
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(32))
+        }
+        setContentView(ScrollView(this).apply { addView(col) })
+        build()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refresh()
+    }
+
+    private fun dp(v: Int) =
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+
+    private fun header(t: String) = col.addView(TextView(this).apply {
+        text = t
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+        setTextColor(Color.BLACK)
+        setPadding(0, dp(20), 0, dp(6))
+    })
+
+    private fun note(t: String) = TextView(this).apply {
+        text = t
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        setTextColor(Color.DKGRAY)
+    }.also { col.addView(it) }
+
+    private fun button(t: String, onClick: () -> Unit) = Button(this).apply {
+        text = t
+        isAllCaps = false
+        setOnClickListener { onClick() }
+    }.also { col.addView(it) }
+
+    private fun build() {
+        header("1. Cấp quyền")
+        micStatus = note("")
+        button("Cấp quyền micro") {
+            val perms = mutableListOf(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
+            requestPermissions(perms.toTypedArray(), 1)
+        }
+        overlayStatus = note("")
+        button("Cho phép hiển thị trên ứng dụng khác") {
+            startActivity(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+            )
+        }
+        a11yStatus = note("")
+        button("Bật Trợ năng \"Claude Voice\"") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+        note(
+            "Nếu Android báo \"Cài đặt bị hạn chế\": vào Cài đặt > Ứng dụng > Claude Voice > ⋮ (góc trên) > " +
+                "\"Cho phép cài đặt bị hạn chế\", rồi bật lại Trợ năng."
+        )
+        claudeStatus = note("")
+
+        header("2. Cách nói")
+        val modeGroup = RadioGroup(this)
+        val push = RadioButton(this).apply { text = "Giữ bong bóng để nói, thả ra để gửi"; id = View.generateViewId() }
+        val cont = RadioButton(this).apply { text = "Nói liên tục (rảnh tay): chạm để bắt đầu"; id = View.generateViewId() }
+        modeGroup.addView(push); modeGroup.addView(cont)
+        modeGroup.check(if (Prefs.mode(this) == Prefs.MODE_CONTINUOUS) cont.id else push.id)
+        modeGroup.setOnCheckedChangeListener { _, id ->
+            Prefs.setMode(this, if (id == cont.id) Prefs.MODE_CONTINUOUS else Prefs.MODE_PUSH)
+        }
+        col.addView(modeGroup)
+        note(
+            "• Chạm/giữ bong bóng khi Claude đang đọc để ngắt lời.\n" +
+                "• Chế độ liên tục: giữ lâu bong bóng hoặc nói \"kết thúc hội thoại\" để dừng.\n" +
+                "• Kéo bong bóng để di chuyển."
+        )
+
+        header("3. Ngôn ngữ & giọng đọc")
+        val langGroup = RadioGroup(this)
+        val vi = RadioButton(this).apply { text = "Tiếng Việt"; id = View.generateViewId() }
+        val en = RadioButton(this).apply { text = "English"; id = View.generateViewId() }
+        langGroup.addView(vi); langGroup.addView(en)
+        langGroup.check(if (Prefs.lang(this).startsWith("en")) en.id else vi.id)
+        langGroup.setOnCheckedChangeListener { _, id -> Prefs.setLang(this, if (id == en.id) "en-US" else "vi-VN") }
+        col.addView(langGroup)
+
+        val rateLabel = note("")
+        val rate = SeekBar(this).apply {
+            max = 15 // 0.5 .. 2.0
+            progress = ((Prefs.speechRate(this@MainActivity) - 0.5f) * 10).toInt().coerceIn(0, 15)
+        }
+        fun showRate() { rateLabel.text = "Tốc độ đọc: %.1fx".format(0.5f + rate.progress / 10f) }
+        showRate()
+        rate.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                Prefs.setSpeechRate(this@MainActivity, 0.5f + p / 10f); showRate()
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        col.addView(rate)
+
+        col.addView(CheckBox(this).apply {
+            text = "Tự đọc to câu trả lời của Claude"
+            isChecked = Prefs.autoRead(this@MainActivity)
+            setOnCheckedChangeListener { _, c -> Prefs.setAutoRead(this@MainActivity, c) }
+        })
+        col.addView(CheckBox(this).apply {
+            text = "Bỏ qua code khi đọc (nên bật khi dùng Claude Code)"
+            isChecked = Prefs.skipCode(this@MainActivity)
+            setOnCheckedChangeListener { _, c -> Prefs.setSkipCode(this@MainActivity, c) }
+        })
+        note("Đổi ngôn ngữ/tốc độ: tắt rồi bật lại bong bóng để áp dụng.")
+
+        header("4. Chạy")
+        startBtn = button("Bật bong bóng & mở Claude") { start() }
+        button("Tắt bong bóng") {
+            startService(Intent(this, VoiceService::class.java).setAction(VoiceService.ACTION_STOP))
+            handlerRefresh()
+        }
+
+        header("Nâng cao (khi app Claude đổi giao diện)")
+        note("Nhãn nút Gửi (biểu thức chính quy):")
+        col.addView(regexField(Prefs.sendRegex(this)) { Prefs.setSendRegex(this, it) })
+        note("Nhãn nút Dừng (hiện khi Claude đang trả lời):")
+        col.addView(regexField(Prefs.stopRegex(this)) { Prefs.setStopRegex(this, it) })
+        note(
+            "Gỡ lỗi: mở app Claude, kéo thanh thông báo xuống, bấm \"Chụp UI\" trên thông báo Claude Voice. " +
+                "Sau đó quay lại đây bấm nút dưới để sao chép và gửi cho người phát triển."
+        )
+        button("Sao chép cấu trúc màn hình đã chụp") {
+            val dump = Prefs.lastDump(this)
+            if (dump.isEmpty()) {
+                toast("Chưa chụp. Dùng nút \"Chụp UI\" trên thông báo khi đang mở Claude.")
+            } else {
+                getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("claude-ui", dump))
+                toast("Đã sao chép ${dump.length} ký tự")
+            }
+        }
+    }
+
+    private fun regexField(value: String, save: (String) -> Unit) = EditText(this).apply {
+        setText(value)
+        setSingleLine()
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: Editable?) = save(s?.toString().orEmpty())
+        })
+    }
+
+    private fun hasMic() = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    private fun hasOverlay() = Settings.canDrawOverlays(this)
+    private fun hasA11y() = ClaudeBridgeService.instance != null
+    private fun hasClaude() = packageManager.getLaunchIntentForPackage(ClaudeBridgeService.CLAUDE_PKG) != null
+
+    private fun mark(ok: Boolean, t: String) = (if (ok) "✅ " else "❌ ") + t
+
+    private fun refresh() {
+        micStatus.text = mark(hasMic(), "Micro")
+        overlayStatus.text = mark(hasOverlay(), "Hiển thị trên ứng dụng khác")
+        a11yStatus.text = mark(hasA11y(), "Trợ năng Claude Voice")
+        claudeStatus.text = mark(hasClaude(), "Đã cài app Claude")
+        startBtn.text = if (VoiceService.running) "Bong bóng đang chạy — mở Claude" else "Bật bong bóng & mở Claude"
+    }
+
+    private fun handlerRefresh() = col.postDelayed({ refresh() }, 300)
+
+    private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_LONG).show()
+
+    private fun start() {
+        when {
+            !hasMic() -> return toast("Cần cấp quyền micro trước")
+            !hasOverlay() -> return toast("Cần cho phép hiển thị trên ứng dụng khác")
+            !hasA11y() -> return toast("Cần bật Trợ năng \"Claude Voice\"")
+        }
+        if (!VoiceService.running) startForegroundService(Intent(this, VoiceService::class.java))
+        packageManager.getLaunchIntentForPackage(ClaudeBridgeService.CLAUDE_PKG)?.let { startActivity(it) }
+            ?: toast("Chưa cài app Claude")
+        handlerRefresh()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        refresh()
+    }
+}
