@@ -1,5 +1,6 @@
 package com.claudevoice.app
 
+import android.app.UiAutomation
 import android.content.Context
 import android.content.Intent
 import android.speech.SpeechRecognizer
@@ -64,7 +65,22 @@ class E2ETest {
         Prefs.setLang(ctx, "vi-VN")
         Prefs.setAutoRead(ctx, true)
         Prefs.setSkipCode(ctx, true)
-        waitFor(20000, "accessibility service connected") { ClaudeBridgeService.instance != null }
+        if (ClaudeBridgeService.instance == null) {
+            // Starting the instrumentation restarts our process, which unbinds the accessibility
+            // service: toggle it off and on so the system binds it into this process.
+            val ui = inst.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES)
+            val svc = "${ctx.packageName}/${ClaudeBridgeService::class.java.name}"
+            shell(ui, "settings put secure enabled_accessibility_services null")
+            Thread.sleep(1000)
+            shell(ui, "settings put secure enabled_accessibility_services $svc")
+            shell(ui, "settings put secure accessibility_enabled 1")
+        }
+        waitFor(30000, "accessibility service connected") { ClaudeBridgeService.instance != null }
+    }
+
+    private fun shell(ui: UiAutomation, cmd: String) {
+        ui.executeShellCommand(cmd).close()
+        Thread.sleep(300)
     }
 
     @After
