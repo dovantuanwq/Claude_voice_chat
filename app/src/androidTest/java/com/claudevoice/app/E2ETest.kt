@@ -308,7 +308,11 @@ class E2ETest {
             }
             assertTrue("not listening (unlocked) after reply:\n${newLog()}", injected2)
             waitFor(10000, "second message sent") { newLog().contains("bridge send: cảm ơn bạn") }
-            waitFor(90000, "reply finished") { VoiceService.instance!!.state != VoiceService.State.WAITING }
+            waitFor(90000, "reply finished") {
+                VoiceService.instance!!.state.let {
+                    it != VoiceService.State.WAITING && it != VoiceService.State.SPEAKING && it != VoiceService.State.CONFIRM
+                }
+            }
         } finally {
             inst.runOnMainSync { VoiceService.instance?.sessionActive = false }
             Prefs.setOwnerOnly(ctx, false)
