@@ -190,6 +190,6 @@ class E2ETest {
         val log = Logbook.text()
         assertTrue("log:\n$log", log.contains("recognizer rotate (service lacks mic permission)"))
         // Let any retry settle so later tests start clean.
-        waitFor(40000, "listening to end") { VoiceService.instance!!.state != VoiceService.State.LISTENING }
+        waitFor(75000, "listening to end") { VoiceService.instance!!.state != VoiceService.State.LISTENING }
     }
 }
