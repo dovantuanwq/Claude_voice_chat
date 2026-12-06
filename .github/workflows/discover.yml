@@ -1,0 +1,16 @@
+name: Discover sherpa-onnx assets (temporary)
+on: push
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -s https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/latest | jq -r '.tag_name, (.assets[] | select(.name|test("aar|android";"i")) | "\(.name) \(.size)")' | head -40
+          echo ---- speaker models
+          curl -s https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/speaker-recongition-models | jq -r '.assets[] | "\(.name) \(.size)"'
+          echo ---- vad
+          curl -sIL https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx | grep -iE "^HTTP|content-length" | tail -2
+          echo ---- config
+          curl -s https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/master/sherpa-onnx/kotlin-api/SpeakerEmbeddingExtractorConfig.kt || true
+          for f in $(curl -s "https://api.github.com/repos/k2-fsa/sherpa-onnx/contents/sherpa-onnx/kotlin-api" | jq -r '.[].name'); do echo "== $f"; done
+          curl -s https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/master/sherpa-onnx/kotlin-api/Speaker.kt | grep -n "Config" | head
