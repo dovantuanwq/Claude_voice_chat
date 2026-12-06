@@ -311,7 +311,7 @@ class E2ETest {
         Prefs.setSilenceMs(ctx, 1500)
         try {
             var id = 0
-            inst.runOnMainSync { val s = VoiceService.instance!!; s.startListening(); id = s.recSession }
+            inst.runOnMainSync { val s = VoiceService.instance!!; s.sessionActive = true; s.startListening(); id = s.recSession }
             fun partial(t: String) = inst.runOnMainSync { VoiceService.instance!!.onPartial(id, t) }
             partial("Claude ơi")
             Thread.sleep(800)
@@ -337,6 +337,7 @@ class E2ETest {
         } finally {
             Prefs.setSilenceMs(ctx, 1500)
             Prefs.setMode(ctx, Prefs.MODE_PUSH)
+            inst.runOnMainSync { VoiceService.instance?.sessionActive = false }
         }
     }
 }

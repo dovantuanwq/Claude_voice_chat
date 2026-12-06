@@ -86,7 +86,7 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
 
     /** Everything handed to TTS, for the automated tests and the log. */
     val spokenLog = ArrayList<String>()
-    private var sessionActive = false // continuous mode loop running
+    internal var sessionActive = false // continuous mode loop running
     private var silentRetries = 0
 
     // Reading-aloud progress for the current reply.
