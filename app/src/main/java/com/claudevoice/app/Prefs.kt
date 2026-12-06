@@ -26,8 +26,8 @@ object Prefs {
     fun setSendDelayMs(c: Context, v: Int) = sp(c).edit().putInt("sendDelayMs", v).apply()
 
     /** Hands-free mode only sends "Claude ơi … OK Claude". */
-    fun wakeWords(c: Context): Boolean = sp(c).getBoolean("wakeWords", true)
-    fun setWakeWords(c: Context, v: Boolean) = sp(c).edit().putBoolean("wakeWords", v).apply()
+    fun wakeWords(c: Context): Boolean = sp(c).getBoolean("wakeWords2", false)
+    fun setWakeWords(c: Context, v: Boolean) = sp(c).edit().putBoolean("wakeWords2", v).apply()
 
     fun wakeStart(c: Context): String =
         sp(c).getString("wakeStart", null)?.takeIf { it.isNotBlank() } ?: KeywordMatcher.DEFAULT_START

@@ -134,7 +134,7 @@ class MainActivity : Activity() {
         )
 
         col.addView(CheckBox(this).apply {
-            text = "Nói liên tục: chỉ gửi khi nói \"Claude ơi …\" và kết thúc bằng \"OK Claude\""
+            text = "(Tuỳ chọn) Nói liên tục: chỉ gửi khi nói \"Claude ơi …\" và kết thúc bằng \"OK Claude\". Mặc định tắt: mỗi câu nói là một tin."
             isChecked = Prefs.wakeWords(this@MainActivity)
             setOnCheckedChangeListener { _, c -> Prefs.setWakeWords(this@MainActivity, c) }
         })
@@ -202,8 +202,9 @@ class MainActivity : Activity() {
         }
         col.addView(ownerCheck)
         note(
-            "Khi bật: bong bóng 🔐 tự nghe bằng micro, chỉ khi đúng giọng bạn (ví dụ nói \"Claude ơi\") " +
-                "mới kêu \"tíc\" và mời bạn nói, kết thúc bằng \"OK Claude\". Giọng người khác, TV bị bỏ qua. " +
+            "Khi bật: bong bóng 🔐 tự nghe bằng micro. Nói 1 câu bất kỳ, đúng giọng bạn thì kêu \"tíc\" " +
+                "và mở khoá 🔓: từ đó mỗi câu bạn nói được gửi luôn. Im lặng 60 giây thì tự khoá lại. " +
+                "Giọng người khác, TV bị bỏ qua khi đang khoá. " +
                 "Mọi xử lý giọng nói diễn ra trên máy."
         )
         button("Đăng ký giọng của tôi") { startVoiceRecording(enroll = true) }

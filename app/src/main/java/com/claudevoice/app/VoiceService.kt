@@ -446,6 +446,7 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         showLabel(
             when {
                 !wakeMode -> "Đang nghe…"
+                wakeCollecting && !Prefs.wakeWords(this) -> "🔓 Đang nghe…"
                 wakeCollecting -> "📝 $wakeBuffer\n(nói \"OK Claude\" để gửi)"
                 else -> "Nói \"Claude ơi …\", kết thúc bằng \"OK Claude\""
             }
@@ -628,7 +629,7 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         lastPartial = text
         partialSession = id
         handler.removeCallbacks(partialEndpoint)
-        val quick = wakeMode && KeywordMatcher.find(text, KeywordMatcher.parseList(Prefs.wakeEnd(this))) != null
+        val quick = wakeMode && Prefs.wakeWords(this) && KeywordMatcher.find(text, KeywordMatcher.parseList(Prefs.wakeEnd(this))) != null
         handler.postDelayed(partialEndpoint, if (quick) 500L else Prefs.silenceMs(this).toLong())
     }
 
@@ -754,7 +755,8 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         stopOwnerGuard()
         val session = ++guardSession
         setState(State.GUARD)
-        showLabel("🔐 Chỉ nghe giọng của bạn. Nói \"Claude ơi\" để bắt đầu")
+        showLabel(if (Prefs.wakeWords(this)) "🔐 Chỉ nghe giọng của bạn. Nói \"Claude ơi\" để bắt đầu"
+                  else "🔐 Chỉ nghe giọng của bạn. Nói 1 câu để mở khoá")
         Logbook.add("owner guard on")
         handler.removeCallbacks(guardIdle)
         handler.postDelayed(guardIdle, 30 * 60_000L)
@@ -807,11 +809,21 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         handler.postDelayed(wakeTimeout, 60_000)
         setState(State.IDLE)
         startListening()
-        showLabel("📝 Mời bạn nói, kết thúc bằng \"OK Claude\"")
+        showLabel(if (Prefs.wakeWords(this)) "📝 Mời bạn nói, kết thúc bằng \"OK Claude\"" else "🔓 Mời bạn nói")
     }
 
     /** Collecting a message for too long with nothing said: drop it. */
-    private val wakeTimeout = Runnable {
+    private val wakeTimeout: Runnable = Runnable {
+        if (wakeCollecting && !Prefs.wakeWords(this)) {
+            // Voice guard without phrases: re-lock after a minute of silence (not mid-reply).
+            if (state != State.LISTENING && state != State.IDLE) {
+                handler.postDelayed(wakeTimeout, 60_000); return@Runnable
+            }
+            Logbook.add("owner: re-locked after 60 s")
+            resetWake()
+            if (ownerMode && sessionActive && state == State.LISTENING) { stopRecognizer(); startOwnerGuard() }
+            return@Runnable
+        }
         if (wakeCollecting) {
             Logbook.add("wake: timed out, dropping \"$wakeBuffer\"")
             resetWake()
@@ -840,6 +852,15 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
             // Only the voice guard may open a message; ignore stray recognition results.
             Logbook.add("wake: ignored (voice guard, not collecting): $text")
             keepListening()
+            return
+        }
+        if (!Prefs.wakeWords(this)) {
+            // Voice guard unlocked, no phrases needed: every sentence is a message.
+            lastWakeActivity = SystemClock.uptimeMillis()
+            handler.removeCallbacks(wakeTimeout)
+            handler.postDelayed(wakeTimeout, 60_000)
+            val t = KeywordMatcher.strip(text, starts, ends)
+            if (t.isEmpty()) keepListening() else queueSend(t)
             return
         }
         lastWakeActivity = SystemClock.uptimeMillis()

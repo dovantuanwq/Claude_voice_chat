@@ -262,12 +262,16 @@ class E2ETest {
         Prefs.setOwnerOnly(ctx, true)
         Prefs.setOwnerThreshold(ctx, 0.5f)
         Prefs.setMode(ctx, Prefs.MODE_CONTINUOUS)
+        Prefs.setWakeWords(ctx, false) // no "Claude ơi / OK Claude": unlocked -> every sentence is sent
         startVoiceService()
         openFakeClaude()
         val mark = Logbook.text().length
         fun newLog() = Logbook.text().let { if (it.length >= mark) it.substring(mark) else it }
         try {
-            inst.runOnMainSync { assertTrue(VoiceService.instance!!.ownerMode); VoiceService.instance!!.startOwnerGuard() }
+            inst.runOnMainSync {
+                val v = VoiceService.instance!!
+                assertTrue(v.ownerMode); v.sessionActive = true; v.startOwnerGuard()
+            }
             waitFor(3000, "guard state") { VoiceService.instance!!.state == VoiceService.State.GUARD }
 
             VoiceService.instance!!.onOwnerSegment(wav("leijun-test-sr-1"))
@@ -285,16 +289,28 @@ class E2ETest {
             while (!injected && System.currentTimeMillis() < end) {
                 inst.runOnMainSync {
                     val v = VoiceService.instance!!
-                    if (v.isCollecting) { v.onHeard("viết một câu chào OK Claude"); injected = true }
+                    if (v.isCollecting) { v.onHeard("viết một câu chào"); injected = true }
                 }
                 if (!injected) Thread.sleep(20)
             }
             assertTrue("owner not accepted:\n${newLog()}", injected && newLog().contains("ACCEPT"))
             waitFor(10000, "message sent") { newLog().contains("bridge send: viết một câu chào") }
-            waitFor(90000, "reply finished") {
-                VoiceService.instance!!.state.let { it == VoiceService.State.IDLE || it == VoiceService.State.GUARD }
+
+            // Still unlocked after the reply: the next sentence is sent without unlocking again.
+            var injected2 = false
+            val end2 = System.currentTimeMillis() + 90000
+            while (!injected2 && System.currentTimeMillis() < end2) {
+                inst.runOnMainSync {
+                    val v = VoiceService.instance!!
+                    if (v.state == VoiceService.State.LISTENING && v.isCollecting) { v.onHeard("cảm ơn bạn"); injected2 = true }
+                }
+                if (!injected2) Thread.sleep(50)
             }
+            assertTrue("not listening (unlocked) after reply:\n${newLog()}", injected2)
+            waitFor(10000, "second message sent") { newLog().contains("bridge send: cảm ơn bạn") }
+            waitFor(90000, "reply finished") { VoiceService.instance!!.state != VoiceService.State.WAITING }
         } finally {
+            inst.runOnMainSync { VoiceService.instance?.sessionActive = false }
             Prefs.setOwnerOnly(ctx, false)
             Prefs.setMode(ctx, Prefs.MODE_PUSH)
             inst.runOnMainSync { VoiceService.instance?.stopOwnerGuard() }
