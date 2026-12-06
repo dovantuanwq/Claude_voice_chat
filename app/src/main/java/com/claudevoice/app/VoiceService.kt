@@ -55,6 +55,9 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         const val ACTION_DUMP = "com.claudevoice.app.DUMP"
         private const val CHANNEL = "voice"
         private const val NOTIF_ID = 1
+        private const val ON_DEVICE = "ondevice"
+        private const val DEFAULT = "default"
+        private const val GOOGLE_APP = "com.google.android.googlequicksearchbox"
 
         @Volatile
         var running = false
@@ -336,33 +339,60 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
     private var rotations = 0
 
     /**
-     * Recognition services to try, best first: the one that last worked, then Google's
-     * (phone makers' services often lack Vietnamese), then the others, then the system default (null).
+     * Recognisers to try, best first. Keys: "ondevice" (Android 12+ system on-device recogniser,
+     * the supported way to use Google's offline engine), "default" (system default service), or a
+     * flattened service ComponentName. Order: the one that last worked, the Google app (online,
+     * best Vietnamese), on-device, other services, then the default.
      */
-    internal fun candidates(): List<ComponentName?> {
+    internal fun candidates(): List<String> {
         val installed = packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
             .map { ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }
             // The Claude app ships its own recogniser that only serves Claude (always ERROR_CLIENT for us).
             .filter { it.packageName != ClaudeBridgeService.CLAUDE_PKG && it.packageName != packageName }
-        val saved = Prefs.recognizer(this)
-        val sorted = installed.sortedBy {
-            when {
-                it.flattenToString() == saved -> 0
-                it.packageName == "com.google.android.googlequicksearchbox" -> 1
-                it.packageName == "com.google.android.tts" -> 2
-                else -> 3
-            }
+        val keys = ArrayList<String>()
+        installed.filter { it.packageName == GOOGLE_APP }.forEach { keys.add(it.flattenToString()) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
+            keys.add(ON_DEVICE)
         }
-        return sorted + listOf<ComponentName?>(null)
+        // Bound directly, Google's speech-services recogniser refuses other apps (error 11): try it late.
+        installed.filter { it.packageName != GOOGLE_APP }
+            .sortedBy { if (it.packageName == "com.google.android.tts") 1 else 0 }
+            .forEach { keys.add(it.flattenToString()) }
+        keys.add(DEFAULT)
+        val saved = Prefs.recognizer(this)
+        if (saved in keys) {
+            keys.remove(saved)
+            keys.add(0, saved)
+        }
+        return keys
     }
 
-    private fun currentCandidate(): ComponentName? {
+    private fun currentCandidate(): String {
         val list = candidates()
         return list[candidateIndex.coerceIn(0, list.size - 1)]
     }
 
     private fun recognitionAvailable(): Boolean =
         SpeechRecognizer.isRecognitionAvailable(this) || candidates().size > 1
+
+    private fun createRecognizerFor(key: String): SpeechRecognizer = when {
+        key == ON_DEVICE && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+            SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+        key == DEFAULT || key == ON_DEVICE -> SpeechRecognizer.createSpeechRecognizer(this)
+        else -> SpeechRecognizer.createSpeechRecognizer(this, ComponentName.unflattenFromString(key))
+    }
+
+    private fun recognizerIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, Prefs.lang(this@VoiceService))
+        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+        putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+        if (!continuous) {
+            // Push-to-talk: let the user pause without being cut off.
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
+        }
+    }
 
     /** @return true if listening actually started. */
     internal fun startListening(): Boolean {
@@ -384,12 +414,11 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         recognizer?.destroy()
         recognizer = null
 
-        val comp = currentCandidate()
+        val key = currentCandidate()
         val rec = try {
-            if (comp != null) SpeechRecognizer.createSpeechRecognizer(this, comp)
-            else SpeechRecognizer.createSpeechRecognizer(this)
+            createRecognizerFor(key)
         } catch (e: Exception) {
-            Logbook.add("createSpeechRecognizer($comp) failed: $e")
+            Logbook.add("create recognizer $key failed: $e")
             return rotateRecognizer("create failed")
         }
         val session = ++recSession
@@ -397,21 +426,10 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         rec.setRecognitionListener(SessionListener(session))
         recognizer = rec
 
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Prefs.lang(this@VoiceService))
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-            if (!continuous) {
-                // Push-to-talk: let the user pause without being cut off.
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
-            }
-        }
         setState(State.LISTENING)
         showLabel("Đang nghe…")
-        Logbook.add("listen #$session via ${comp?.flattenToShortString() ?: "default"} lang=${Prefs.lang(this)}")
-        rec.startListening(intent)
+        Logbook.add("listen #$session via $key lang=${Prefs.lang(this)}")
+        rec.startListening(recognizerIntent())
         armListenWatchdogs(session)
         return true
     }
@@ -487,17 +505,32 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         return false
     }
 
+    private var downloadRequested = false
+
+    /** On-device recogniser lacks the language pack: ask the system to download it (Android 13+). */
+    private fun requestModelDownload() {
+        if (currentCandidate() != ON_DEVICE || downloadRequested) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        downloadRequested = true
+        try {
+            recognizer?.triggerModelDownload(recognizerIntent())
+            Logbook.add("on-device: requested ${Prefs.lang(this)} model download")
+            toastLabel("Đang tải gói nhận giọng nói ${Prefs.lang(this)}… thử lại sau ít phút", 6000)
+        } catch (e: Exception) {
+            Logbook.add("on-device: model download failed: $e")
+        }
+    }
+
     /** Recognition-service packages that reported ERROR_INSUFFICIENT_PERMISSIONS although we hold the mic. */
     private val servicesMissingMic = HashSet<String>()
 
     private fun hasGoogleApp(): Boolean =
-        packageManager.getLaunchIntentForPackage("com.google.android.googlequicksearchbox") != null
+        packageManager.getLaunchIntentForPackage(GOOGLE_APP) != null
 
     /** The current service works: remember it for next time. */
     private fun recognizerWorks() {
         rotations = 0
-        val comp = currentCandidate()
-        Prefs.setRecognizer(this, comp?.flattenToString() ?: "")
+        Prefs.setRecognizer(this, currentCandidate())
         candidateIndex = 0
     }
 
@@ -553,8 +586,10 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
 
     internal fun onRecognitionError(error: Int) {
         when (error) {
-            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
+                requestModelDownload()
                 rotateRecognizer("language $error")
+            }
             SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> {
                 // Failing before it was even ready means this service doesn't work for us: try another.
                 if (!readyForSpeech) rotateRecognizer("error $error before ready")
@@ -574,7 +609,8 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
                     android.content.pm.PackageManager.PERMISSION_GRANTED
                 ) {
                     // We have the mic: it is the recognition service's own app that lacks it.
-                    currentCandidate()?.let { servicesMissingMic.add(it.packageName) }
+                    val key = currentCandidate()
+                    servicesMissingMic.add(ComponentName.unflattenFromString(key)?.packageName ?: key)
                     rotateRecognizer("service lacks mic permission")
                 } else {
                     endSession()

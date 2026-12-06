@@ -167,10 +167,10 @@ class E2ETest {
     @Test
     fun d_claudeRecognizerExcluded() {
         startVoiceService()
-        var list: List<android.content.ComponentName?> = emptyList()
+        var list: List<String> = emptyList()
         inst.runOnMainSync { list = VoiceService.instance!!.candidates() }
         Log.i("ClaudeVoiceTest", "candidates: $list")
-        assertFalse("candidates: $list", list.any { it?.packageName == ClaudeBridgeService.CLAUDE_PKG })
+        assertFalse("candidates: $list", list.any { it.startsWith(ClaudeBridgeService.CLAUDE_PKG + "/") })
     }
 
     /**
