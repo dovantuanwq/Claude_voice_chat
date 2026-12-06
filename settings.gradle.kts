@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "ClaudeVoice"
 include(":app")
+include(":fakeclaude")

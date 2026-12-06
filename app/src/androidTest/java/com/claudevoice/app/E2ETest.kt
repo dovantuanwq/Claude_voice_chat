@@ -1,0 +1,148 @@
+package com.claudevoice.app
+
+import android.content.Context
+import android.content.Intent
+import android.speech.SpeechRecognizer
+import android.util.Log
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.FixMethodOrder
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/**
+ * End-to-end tests run on an emulator in CI, against the "fakeclaude" app that mimics the
+ * Claude chat screen. CI grants the permissions and enables the accessibility service first.
+ */
+@RunWith(AndroidJUnit4::class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class E2ETest {
+    private val inst = InstrumentationRegistry.getInstrumentation()
+    private val ctx: Context = inst.targetContext
+
+    private fun waitFor(timeoutMs: Long, what: String, cond: () -> Boolean) {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            var ok = false
+            inst.runOnMainSync { ok = cond() }
+            if (ok) return
+            Thread.sleep(200)
+        }
+        throw AssertionError("Timed out waiting for: $what\n--- log ---\n${Logbook.text()}")
+    }
+
+    private fun openFakeClaude() {
+        val i = ctx.packageManager.getLaunchIntentForPackage(ClaudeBridgeService.CLAUDE_PKG)
+        assertNotNull("fakeclaude (com.anthropic.claude) must be installed", i)
+        ctx.startActivity(i!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+        waitFor(15000, "Claude app on screen") { ClaudeBridgeService.instance?.isClaudeOnScreen() == true }
+        Thread.sleep(500)
+    }
+
+    private fun startVoiceService() {
+        if (VoiceService.instance != null) return
+        // Start from a visible activity so the microphone foreground service is allowed.
+        ctx.startActivity(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        Thread.sleep(1500)
+        ctx.startForegroundService(Intent(ctx, VoiceService::class.java))
+        waitFor(10000, "VoiceService running") { VoiceService.instance != null }
+    }
+
+    @Before
+    fun setUp() {
+        Prefs.setMode(ctx, Prefs.MODE_PUSH)
+        Prefs.setLang(ctx, "vi-VN")
+        Prefs.setAutoRead(ctx, true)
+        Prefs.setSkipCode(ctx, true)
+        waitFor(20000, "accessibility service connected") { ClaudeBridgeService.instance != null }
+    }
+
+    @After
+    fun dumpLog() {
+        Log.i("ClaudeVoiceTest", "Logbook:\n" + Logbook.text())
+    }
+
+    /** The bridge types into Claude, taps Send and returns only the new reply, without code. */
+    @Test
+    fun a_bridgeSendsAndReadsReply() {
+        openFakeClaude()
+        val done = CountDownLatch(1)
+        var reply = ""
+        var error: String? = null
+        val updates = ArrayList<String>()
+        inst.runOnMainSync {
+            ClaudeBridgeService.instance!!.sendMessage("xin chào thử nghiệm", object : ClaudeBridgeService.Listener {
+                override fun onResponseUpdate(text: String) { updates.add(text) }
+                override fun onResponseDone(text: String) { reply = text; done.countDown() }
+                override fun onBridgeError(message: String) { error = message; done.countDown() }
+            })
+        }
+        assertTrue("reply not finished in time\n${Logbook.text()}", done.await(60, TimeUnit.SECONDS))
+        assertEquals(null, error)
+        assertTrue("reply was: $reply", reply.contains("Bạn đã nói: xin chào thử nghiệm."))
+        assertTrue("reply was: $reply", reply.contains("Đây là câu thứ hai của câu trả lời thử nghiệm!"))
+        assertFalse("old message leaked: $reply", reply.contains("Tin nhắn cũ"))
+        assertFalse("code not skipped: $reply", reply.contains("println"))
+        assertFalse("UI label leaked: $reply", reply.lines().any { it.trim() == "Copy" })
+        assertTrue("streaming updates expected, got ${updates.size}", updates.size >= 3)
+    }
+
+    /** Full voice flow minus the microphone: utterance -> Claude -> read aloud -> idle. */
+    @Test
+    fun b_voiceFlowReadsReplyAloud() {
+        startVoiceService()
+        openFakeClaude()
+        inst.runOnMainSync {
+            val s = VoiceService.instance!!
+            s.spokenLog.clear()
+            s.handleUtterance("kiểm tra giọng nói")
+        }
+        waitFor(5000, "waiting for Claude") { VoiceService.instance!!.state == VoiceService.State.WAITING }
+        waitFor(90000, "reply read and back to idle") {
+            val s = VoiceService.instance!!
+            s.state == VoiceService.State.IDLE && s.spokenLog.isNotEmpty()
+        }
+        val spoken = VoiceService.instance!!.spokenLog.joinToString(" ")
+        Log.i("ClaudeVoiceTest", "spoken: $spoken")
+        assertTrue("spoken: $spoken", spoken.contains("Bạn đã nói: kiểm tra giọng nói."))
+        assertTrue("spoken: $spoken", spoken.contains("câu thứ hai"))
+        assertFalse("spoken: $spoken", spoken.contains("println"))
+    }
+
+    /**
+     * Regression for "Lỗi nhận giọng nói (5)": start listening twice back to back. A late error
+     * from the first, cancelled session must not end the second one with ERROR_CLIENT.
+     */
+    @Test
+    fun c_recognizerRestartHasNoClientError() {
+        startVoiceService()
+        openFakeClaude()
+        var available = false
+        inst.runOnMainSync { available = SpeechRecognizer.isRecognitionAvailable(ctx) }
+        assumeTrue("no speech recognition service on this emulator", available)
+
+        inst.runOnMainSync { VoiceService.instance!!.startListening() }
+        Thread.sleep(300)
+        inst.runOnMainSync { VoiceService.instance!!.startListening() }
+        waitFor(40000, "listening session to end") {
+            VoiceService.instance!!.state != VoiceService.State.LISTENING
+        }
+        Thread.sleep(2000)
+        val log = Logbook.text()
+        Log.i("ClaudeVoiceTest", "recognizer log:\n$log")
+        // Errors from stale sessions are logged with a different current id and ignored.
+        val liveClientErrors = Regex("error #(\\d+): 5 \\(current #(\\d+)").findAll(log)
+            .count { it.groupValues[1] == it.groupValues[2] }
+        assertEquals("live ERROR_CLIENT seen:\n$log", 0, liveClientErrors)
+    }
+}

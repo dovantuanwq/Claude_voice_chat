@@ -45,7 +45,7 @@ import kotlin.math.min
  *    speak; tap while listening or long-press to end the loop.
  *  - Drag to move.
  */
-class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener,
+class VoiceService : Service(), TextToSpeech.OnInitListener,
     ClaudeBridgeService.Listener {
 
     enum class State { IDLE, LISTENING, WAITING, SPEAKING }
@@ -58,6 +58,11 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
 
         @Volatile
         var running = false
+            private set
+
+        /** The live service, for the automated tests. */
+        @Volatile
+        var instance: VoiceService? = null
             private set
     }
 
@@ -72,7 +77,11 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
-    private var state = State.IDLE
+    var state = State.IDLE
+        private set
+
+    /** Everything handed to TTS, for the automated tests and the log. */
+    val spokenLog = ArrayList<String>()
     private var sessionActive = false // continuous mode loop running
     private var silentRetries = 0
 
@@ -91,6 +100,7 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
     override fun onCreate() {
         super.onCreate()
         running = true
+        instance = this
         startAsForeground()
         tts = TextToSpeech(this, this)
         createOverlay()
@@ -111,6 +121,7 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
 
     override fun onDestroy() {
         running = false
+        instance = null
         handler.removeCallbacksAndMessages(null)
         ClaudeBridgeService.instance?.cancelTracking(clickStop = false)
         recognizer?.destroy()
@@ -255,7 +266,7 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
                     if (moved) {
                         Prefs.setBubblePos(this@VoiceService, params.x, params.y)
                     } else if (!continuous) {
-                        if (pttStarted && state == State.LISTENING) recognizer?.stopListening()
+                        if (pttStarted) finishListening()
                     } else if (!longPressed && e.actionMasked == MotionEvent.ACTION_UP) {
                         onContinuousTap()
                     }
@@ -315,9 +326,44 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
     }
 
     // ---------------------------------------------------------------- speech recognition
+    //
+    // A fresh SpeechRecognizer is created for every listening session and callbacks from older
+    // sessions are ignored: a late ERROR_CLIENT from a cancelled session must never hit the new one.
+
+    private var recSession = 0
+    private var readyForSpeech = false
+    private var candidateIndex = 0
+    private var rotations = 0
+
+    /**
+     * Recognition services to try, best first: the one that last worked, then Google's
+     * (phone makers' services often lack Vietnamese), then the others, then the system default (null).
+     */
+    private fun candidates(): List<ComponentName?> {
+        val installed = packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
+            .map { ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }
+        val saved = Prefs.recognizer(this)
+        val sorted = installed.sortedBy {
+            when {
+                it.flattenToString() == saved -> 0
+                it.packageName == "com.google.android.googlequicksearchbox" -> 1
+                it.packageName == "com.google.android.tts" -> 2
+                else -> 3
+            }
+        }
+        return sorted + listOf<ComponentName?>(null)
+    }
+
+    private fun currentCandidate(): ComponentName? {
+        val list = candidates()
+        return list[candidateIndex.coerceIn(0, list.size - 1)]
+    }
+
+    private fun recognitionAvailable(): Boolean =
+        SpeechRecognizer.isRecognitionAvailable(this) || candidates().size > 1
 
     /** @return true if listening actually started. */
-    private fun startListening(): Boolean {
+    internal fun startListening(): Boolean {
         handler.removeCallbacks(restartListening)
         handler.removeCallbacks(retryListening)
         if (ClaudeBridgeService.instance == null) {
@@ -326,18 +372,29 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
             setState(State.IDLE)
             return false
         }
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+        if (!recognitionAvailable()) {
             toastLabel("Máy không có dịch vụ nhận giọng nói (cài app Google)")
             sessionActive = false
             setState(State.IDLE)
             return false
         }
         tts?.stop()
-        val rec = recognizer ?: createRecognizer().also {
-            it.setRecognitionListener(this)
-            recognizer = it
+        recognizer?.destroy()
+        recognizer = null
+
+        val comp = currentCandidate()
+        val rec = try {
+            if (comp != null) SpeechRecognizer.createSpeechRecognizer(this, comp)
+            else SpeechRecognizer.createSpeechRecognizer(this)
+        } catch (e: Exception) {
+            Logbook.add("createSpeechRecognizer($comp) failed: $e")
+            return rotateRecognizer("create failed")
         }
-        rec.cancel()
+        val session = ++recSession
+        readyForSpeech = false
+        rec.setRecognitionListener(SessionListener(session))
+        recognizer = rec
+
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Prefs.lang(this@VoiceService))
@@ -351,14 +408,55 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
         }
         setState(State.LISTENING)
         showLabel("Đang nghe…")
+        Logbook.add("listen #$session via ${comp?.flattenToShortString() ?: "default"} lang=${Prefs.lang(this)}")
         rec.startListening(intent)
         return true
     }
 
-    private fun cancelListening() {
+    /** Invalidates the current recognition session; its late callbacks are dropped. */
+    private fun stopRecognizer() {
+        recSession++
         recognizer?.cancel()
+    }
+
+    private fun cancelListening() {
+        stopRecognizer()
         showLabel("")
         setState(State.IDLE)
+    }
+
+    /** Push-to-talk release: finish the current utterance. */
+    private fun finishListening() {
+        if (state == State.LISTENING) recognizer?.stopListening()
+    }
+
+    /** Switch to the next recognition service and retry; false when every one was tried. */
+    private fun rotateRecognizer(reason: String): Boolean {
+        val total = candidates().size
+        rotations++
+        Logbook.add("recognizer rotate ($reason), tried $rotations/$total")
+        setState(State.IDLE)
+        if (rotations < total) {
+            candidateIndex = (candidateIndex + 1) % total
+            handler.postDelayed(retryListening, 300)
+            return true
+        }
+        rotations = 0
+        candidateIndex = 0
+        endSession()
+        toastLabel(
+            "Máy chưa nhận được giọng tiếng Việt. Cài/cập nhật app \"Google\" trên Play Store " +
+                "(và tải gói Tiếng Việt trong Speech Recognition & Synthesis).", 9000
+        )
+        return false
+    }
+
+    /** The current service works: remember it for next time. */
+    private fun recognizerWorks() {
+        rotations = 0
+        val comp = currentCandidate()
+        Prefs.setRecognizer(this, comp?.flattenToString() ?: "")
+        candidateIndex = 0
     }
 
     /** Retry with another recognizer, in either mode. */
@@ -370,100 +468,64 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
         if (sessionActive && state == State.IDLE) startListening()
     }
 
-    override fun onReadyForSpeech(p: Bundle?) {}
-    override fun onBeginningOfSpeech() {}
-    override fun onBufferReceived(b: ByteArray?) {}
-    override fun onEndOfSpeech() {}
-    override fun onEvent(t: Int, p: Bundle?) {}
+    private inner class SessionListener(private val id: Int) : RecognitionListener {
+        private fun live() = id == recSession && state == State.LISTENING
 
-    override fun onRmsChanged(rms: Float) {
-        if (state != State.LISTENING) return
-        val s = 1f + rms.coerceIn(0f, 10f) / 40f
-        bubble.scaleX = s; bubble.scaleY = s
-    }
+        override fun onReadyForSpeech(p: Bundle?) {
+            if (live()) readyForSpeech = true
+        }
+        override fun onBeginningOfSpeech() {}
+        override fun onBufferReceived(b: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(t: Int, p: Bundle?) {}
 
-    override fun onPartialResults(partial: Bundle?) {
-        val t = partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-        if (!t.isNullOrBlank()) showLabel(t)
-    }
+        override fun onRmsChanged(rms: Float) {
+            if (!live()) return
+            val s = 1f + rms.coerceIn(0f, 10f) / 40f
+            bubble.scaleX = s; bubble.scaleY = s
+        }
 
-    override fun onResults(results: Bundle?) {
-        if (state != State.LISTENING) return
-        val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
-        if (text.isNullOrEmpty()) {
-            onNothingHeard()
-        } else {
-            silentRetries = 0
-            handleUtterance(text)
+        override fun onPartialResults(partial: Bundle?) {
+            if (!live()) return
+            val t = partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+            if (!t.isNullOrBlank()) showLabel(t)
+        }
+
+        override fun onResults(results: Bundle?) {
+            if (!live()) return
+            recognizerWorks()
+            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+            Logbook.add("results #$id: ${text ?: "(empty)"}")
+            if (text.isNullOrEmpty()) onNothingHeard() else {
+                silentRetries = 0
+                handleUtterance(text)
+            }
+        }
+
+        override fun onError(error: Int) {
+            Logbook.add("error #$id: $error (current #$recSession, ready=$readyForSpeech, state=$state)")
+            if (!live()) return
+            onRecognitionError(error)
         }
     }
 
-    private val triedRecognizers = HashSet<String>()
-    private var recognizerComponent: ComponentName? = null
-
-    /** Installed speech recognition services, Google's first (phone makers' ones often lack Vietnamese). */
-    private fun recognitionServices(): List<ComponentName> =
-        packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
-            .map { ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }
-            .sortedBy {
-                when (it.packageName) {
-                    "com.google.android.googlequicksearchbox" -> 0
-                    "com.google.android.tts" -> 1
-                    else -> 2
-                }
-            }
-
-    private fun createRecognizer(): SpeechRecognizer {
-        val comp = recognizerComponent
-            ?: recognitionServices().firstOrNull { it.flattenToString() !in triedRecognizers }
-        recognizerComponent = comp
-        return if (comp != null) SpeechRecognizer.createSpeechRecognizer(this, comp)
-        else SpeechRecognizer.createSpeechRecognizer(this)
-    }
-
-    /** Current recognizer can't do this language: move on to the next installed one. */
-    private fun tryNextRecognizer(): Boolean {
-        recognizerComponent?.let { triedRecognizers.add(it.flattenToString()) }
-        val next = recognitionServices().firstOrNull { it.flattenToString() !in triedRecognizers }
-            ?: return false
-        recognizer?.destroy()
-        recognizer = null
-        recognizerComponent = next
-        return true
-    }
-
-    private fun errorText(error: Int): String = when (error) {
-        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
-        SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "Lỗi mạng khi nhận giọng nói"
-        SpeechRecognizer.ERROR_AUDIO -> "Lỗi micro (ứng dụng khác đang dùng?)"
-        SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "Nhận giọng nói quá nhiều lần, thử lại sau"
-        else -> "Lỗi nhận giọng nói ($error)"
-    }
-
-    override fun onError(error: Int) {
-        if (state != State.LISTENING) return
+    internal fun onRecognitionError(error: Int) {
         when (error) {
-            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
-                setState(State.IDLE)
-                if (tryNextRecognizer()) {
-                    handler.postDelayed(retryListening, 300)
-                } else {
-                    triedRecognizers.clear()
-                    recognizerComponent = null
-                    recognizer?.destroy()
-                    recognizer = null
-                    endSession()
-                    toastLabel(
-                        "Máy chưa nhận được giọng tiếng Việt. Cài/cập nhật app \"Google\" trên Play Store " +
-                            "(và tải gói Tiếng Việt trong Speech Recognition & Synthesis).", 9000
-                    )
-                }
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+                rotateRecognizer("language $error")
+            SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> {
+                // Failing before it was even ready means this service doesn't work for us: try another.
+                if (!readyForSpeech) rotateRecognizer("error $error before ready")
+                else onNothingHeard()
             }
-            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> onNothingHeard()
+            SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                recognizerWorks()
+                onNothingHeard()
+            }
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
-                recognizer?.cancel()
+                stopRecognizer()
                 setState(State.IDLE)
-                handler.postDelayed(restartListening, 600)
+                handler.postDelayed(retryListening, 600)
             }
             SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                 endSession()
@@ -481,6 +543,14 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
         }
     }
 
+    private fun errorText(error: Int): String = when (error) {
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+        SpeechRecognizer.ERROR_SERVER -> "Lỗi mạng khi nhận giọng nói"
+        SpeechRecognizer.ERROR_AUDIO -> "Lỗi micro (ứng dụng khác đang dùng?)"
+        SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "Nhận giọng nói quá nhiều lần, thử lại sau"
+        else -> "Lỗi nhận giọng nói ($error)"
+    }
+
     private fun onNothingHeard() {
         setState(State.IDLE)
         showLabel("")
@@ -493,7 +563,7 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
         }
     }
 
-    private fun handleUtterance(text: String) {
+    internal fun handleUtterance(text: String) {
         val norm = text.lowercase(Locale.ROOT).trim().trimEnd('.', '!')
         if (norm in setOf("kết thúc hội thoại", "tắt nghe", "stop listening", "end conversation")) {
             endSession()
@@ -536,8 +606,6 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
 
     /** Speaks the not-yet-spoken part of [full]; while streaming, only up to the last full sentence. */
     private fun speakNew(full: String, final: Boolean) {
-        val engine = tts ?: return
-        if (!ttsReady) return
         val rest = full.substring(min(spokenLen, full.length))
         val cut = if (final) rest.length else TextCleaner.lastSentenceEnd(rest)
         if (cut <= 0) return
@@ -545,12 +613,17 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
         val lang = Prefs.lang(this)
         val clean = TextCleaner.forSpeech(rest.substring(0, cut), Prefs.skipCode(this), lang)
         if (clean.isBlank()) return
-        for (piece in TextCleaner.split(clean)) {
-            pendingUtterances++
-            engine.speak(piece, TextToSpeech.QUEUE_ADD, null, "u${utteranceSeq++}")
-        }
-        setState(State.SPEAKING)
+        spokenLog.add(clean)
+        Logbook.add("speak: ${clean.take(80)}")
         showLabel(clean.take(140))
+        val engine = tts
+        if (engine == null || !ttsReady) return
+        for (piece in TextCleaner.split(clean)) {
+            if (engine.speak(piece, TextToSpeech.QUEUE_ADD, null, "u${utteranceSeq++}") == TextToSpeech.SUCCESS) {
+                pendingUtterances++
+            }
+        }
+        if (pendingUtterances > 0) setState(State.SPEAKING)
     }
 
     private fun afterReply() {
@@ -573,7 +646,8 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
         sessionActive = false
         silentRetries = 0
         handler.removeCallbacks(restartListening)
-        recognizer?.cancel()
+        handler.removeCallbacks(retryListening)
+        stopRecognizer()
         interruptReply()
         setState(State.IDLE)
     }

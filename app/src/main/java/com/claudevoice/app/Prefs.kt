@@ -39,6 +39,10 @@ object Prefs {
         sp(c).getString("stopRegex", null)?.takeIf { it.isNotBlank() } ?: DEFAULT_STOP_REGEX
     fun setStopRegex(c: Context, v: String) = sp(c).edit().putString("stopRegex", v).apply()
 
+    /** Recognition service that last worked ("" = system default). */
+    fun recognizer(c: Context): String = sp(c).getString("recognizer", "") ?: ""
+    fun setRecognizer(c: Context, v: String) = sp(c).edit().putString("recognizer", v).apply()
+
     fun lastDump(c: Context): String = sp(c).getString("lastDump", "") ?: ""
     fun setLastDump(c: Context, v: String) = sp(c).edit().putString("lastDump", v).apply()
 

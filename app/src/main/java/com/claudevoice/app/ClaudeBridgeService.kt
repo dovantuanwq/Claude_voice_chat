@@ -82,6 +82,7 @@ class ClaudeBridgeService : AccessibilityService() {
 
     /** Types [text] into Claude's input box, taps Send and starts tracking the reply. */
     fun sendMessage(text: String, listener: Listener) {
+        Logbook.add("bridge send: $text")
         cancelTracking(clickStop = false)
         val root = claudeRoot() ?: return listener.onBridgeError("Hãy mở app Claude trước")
         val input = findInput(root) ?: return listener.onBridgeError("Không tìm thấy ô nhập tin nhắn")
@@ -104,6 +105,7 @@ class ClaudeBridgeService : AccessibilityService() {
                 val inp = findInput(r)
                 ok = inp?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) == true
             }
+            Logbook.add("bridge send button=${send?.contentDescription ?: send?.text} clicked=$ok")
             if (!ok) {
                 listener.onBridgeError("Không tìm thấy nút Gửi. Xem mục Nâng cao trong app.")
                 return@postDelayed
@@ -193,6 +195,7 @@ class ClaudeBridgeService : AccessibilityService() {
     }
 
     private fun finish(t: Tracker, text: String) {
+        Logbook.add("bridge done (sawStop=${t.sawGenerating}): ${text.take(120)}")
         tracker = null
         handler.removeCallbacks(tickRunnable)
         t.listener.onResponseDone(text)

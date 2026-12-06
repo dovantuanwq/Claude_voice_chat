@@ -166,6 +166,11 @@ class MainActivity : Activity() {
             "Gỡ lỗi: mở app Claude, kéo thanh thông báo xuống, bấm \"Chụp UI\" trên thông báo Claude Voice. " +
                 "Sau đó quay lại đây bấm nút dưới để sao chép và gửi cho người phát triển."
         )
+        button("Sao chép nhật ký hoạt động") {
+            getSystemService(ClipboardManager::class.java)
+                .setPrimaryClip(ClipData.newPlainText("claude-voice-log", Logbook.text()))
+            toast("Đã sao chép nhật ký")
+        }
         button("Sao chép cấu trúc màn hình đã chụp") {
             val dump = Prefs.lastDump(this)
             if (dump.isEmpty()) {
