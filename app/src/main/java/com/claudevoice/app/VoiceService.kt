@@ -410,7 +410,33 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         showLabel("Đang nghe…")
         Logbook.add("listen #$session via ${comp?.flattenToShortString() ?: "default"} lang=${Prefs.lang(this)}")
         rec.startListening(intent)
+        armListenWatchdogs(session)
         return true
+    }
+
+    private var listenWatchdog: Runnable? = null
+    private var readyWatchdog: Runnable? = null
+
+    /**
+     * Some recognition services hang silently (never ready, or never finish). Don't wait forever:
+     * not ready within 6 s -> try another service; still listening after 60 s -> stop.
+     */
+    private fun armListenWatchdogs(session: Int) {
+        listenWatchdog?.let { handler.removeCallbacks(it) }
+        readyWatchdog?.let { handler.removeCallbacks(it) }
+        readyWatchdog = Runnable {
+            if (session == recSession && state == State.LISTENING && !readyForSpeech) {
+                stopRecognizer()
+                rotateRecognizer("not ready after 6s")
+            }
+        }.also { handler.postDelayed(it, 6000) }
+        listenWatchdog = Runnable {
+            if (session == recSession && state == State.LISTENING) {
+                Logbook.add("listen #$session: still listening after 60s, stopping")
+                stopRecognizer()
+                onNothingHeard()
+            }
+        }.also { handler.postDelayed(it, 60000) }
     }
 
     /** Invalidates the current recognition session; its late callbacks are dropped. */
@@ -623,7 +649,33 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
                 pendingUtterances++
             }
         }
-        if (pendingUtterances > 0) setState(State.SPEAKING)
+        if (pendingUtterances > 0) {
+            setState(State.SPEAKING)
+            pendingChars += clean.length
+            armTtsWatchdog()
+        }
+    }
+
+    private var pendingChars = 0
+
+    /** If the TTS engine never reports "done" (seen with missing voices), don't stay stuck speaking. */
+    private val ttsWatchdog = Runnable {
+        if (pendingUtterances > 0) {
+            Logbook.add("tts watchdog: no completion from engine, continuing")
+            tts?.stop()
+            pendingUtterances = 0
+            pendingChars = 0
+            if (responseDone) afterReply() else setState(State.WAITING)
+        }
+    }
+
+    private fun armTtsWatchdog() {
+        handler.removeCallbacks(ttsWatchdog)
+        if (pendingUtterances > 0) {
+            // Generous: ~6 characters per second at normal speed, plus slack.
+            val ms = 8000L + (pendingChars * 170L / Prefs.speechRate(this).coerceAtLeast(0.5f)).toLong()
+            handler.postDelayed(ttsWatchdog, ms)
+        }
     }
 
     private fun afterReply() {
@@ -637,6 +689,8 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         if (state != State.SPEAKING && state != State.WAITING) return
         tts?.stop()
         pendingUtterances = 0
+        pendingChars = 0
+        handler.removeCallbacks(ttsWatchdog)
         responseDone = true
         ClaudeBridgeService.instance?.cancelTracking(clickStop = true)
         setState(State.IDLE)
@@ -673,6 +727,7 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         val engine = tts ?: return
         val name = currentEngine ?: engine.defaultEngine
         triedEngines.add(name)
+        Logbook.add("tts init engine=$name status=$status")
         val res = if (status == TextToSpeech.SUCCESS)
             engine.setLanguage(Locale.forLanguageTag(Prefs.lang(this)))
         else TextToSpeech.LANG_NOT_SUPPORTED
@@ -689,15 +744,20 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
             )
             if (status != TextToSpeech.SUCCESS) return
         }
+        Logbook.add("tts language ${Prefs.lang(this)} result=$res")
         engine.setSpeechRate(Prefs.speechRate(this))
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(id: String?) {}
+            override fun onStart(id: String?) {
+                Logbook.add("tts start $id")
+            }
             override fun onDone(id: String?) {
+                Logbook.add("tts done $id")
                 handler.post { utteranceFinished() }
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(id: String?) {
+                Logbook.add("tts error $id")
                 handler.post { utteranceFinished() }
             }
             override fun onStop(id: String?, interrupted: Boolean) {}
@@ -708,6 +768,12 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
     private fun utteranceFinished() {
         if (pendingUtterances <= 0) return
         pendingUtterances--
+        if (pendingUtterances == 0) {
+            pendingChars = 0
+            handler.removeCallbacks(ttsWatchdog)
+        } else {
+            armTtsWatchdog()
+        }
         if (pendingUtterances == 0) {
             if (responseDone) afterReply() else setState(State.WAITING)
         }

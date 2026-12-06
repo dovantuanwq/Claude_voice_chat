@@ -34,6 +34,7 @@ class ClaudeBridgeService : AccessibilityService() {
         private const val STABLE_AFTER_STOP_MS = 1200L
         private const val STABLE_NO_STOP_MS = 3500L
         private const val TIMEOUT_MS = 5 * 60 * 1000L
+        private const val NO_REPLY_MS = 60 * 1000L
 
         /** Transient UI labels that are never part of the reply. */
         private val IGNORE = Regex(
@@ -96,27 +97,58 @@ class ClaudeBridgeService : AccessibilityService() {
             return listener.onBridgeError("Không điền được chữ vào ô nhập")
         }
 
-        // Give the app a moment to enable its Send button.
+        val attempt = ++sendAttempt
+        trySend(attempt, text, baseline, listener, triesLeft = 12)
+    }
+
+    private var sendAttempt = 0
+
+    /**
+     * Taps Send once it is enabled (the app enables it a moment after the text appears; node info
+     * can lag behind), then checks the message really left the input box before tracking the reply.
+     */
+    private fun trySend(attempt: Int, text: String, baseline: Set<String>, listener: Listener, triesLeft: Int) {
         handler.postDelayed({
+            if (attempt != sendAttempt) return@postDelayed
             val r = claudeRoot() ?: return@postDelayed listener.onBridgeError("Mất kết nối với app Claude")
             val send = findButton(r, Prefs.safeRegex(Prefs.sendRegex(this), Prefs.DEFAULT_SEND_REGEX), descOnly = false)
+            if (send == null && triesLeft > 0) {
+                trySend(attempt, text, baseline, listener, triesLeft - 1)
+                return@postDelayed
+            }
+            var how = "button ${send?.contentDescription ?: send?.text}"
             var ok = send?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
             if (!ok && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val inp = findInput(r)
-                ok = inp?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) == true
+                how = "ime-enter"
+                ok = findInput(r)?.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id) == true
             }
-            Logbook.add("bridge send button=${send?.contentDescription ?: send?.text} clicked=$ok")
+            Logbook.add("bridge send via $how ok=$ok")
             if (!ok) {
                 listener.onBridgeError("Không tìm thấy nút Gửi. Xem mục Nâng cao trong app.")
                 return@postDelayed
             }
+            verifySent(attempt, text, baseline, listener)
+        }, 200)
+    }
+
+    private fun verifySent(attempt: Int, text: String, baseline: Set<String>, listener: Listener) {
+        handler.postDelayed({
+            if (attempt != sendAttempt) return@postDelayed
+            val r = claudeRoot()
+            val stillThere = r?.let { findInput(it)?.text?.toString()?.trim() } == text.trim()
+            if (stillThere) {
+                Logbook.add("bridge send: text still in input box")
+                listener.onBridgeError("Chưa gửi được tin nhắn. Xem mục Nâng cao trong app.")
+                return@postDelayed
+            }
             tracker = Tracker(text.trim(), baseline, listener)
             handler.postDelayed(tickRunnable, TICK_MS)
-        }, 350)
+        }, 800)
     }
 
     /** Stops following the current reply; optionally taps Claude's Stop button to save usage. */
     fun cancelTracking(clickStop: Boolean) {
+        sendAttempt++
         val had = tracker != null
         tracker = null
         handler.removeCallbacks(tickRunnable)
@@ -190,6 +222,13 @@ class ClaudeBridgeService : AccessibilityService() {
                 finish(t, full)
                 return
             }
+        }
+        if (t.lastText.isEmpty() && !t.sawGenerating && now - t.start > NO_REPLY_MS) {
+            Logbook.add("bridge: no reply after ${NO_REPLY_MS / 1000}s")
+            tracker = null
+            handler.removeCallbacks(tickRunnable)
+            t.listener.onBridgeError("Claude chưa trả lời. Thử lại.")
+            return
         }
         if (now - t.start > TIMEOUT_MS) finish(t, t.lastText)
     }
