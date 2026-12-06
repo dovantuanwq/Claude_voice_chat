@@ -37,6 +37,18 @@ object Prefs {
         sp(c).getString("wakeEnd", null)?.takeIf { it.isNotBlank() } ?: KeywordMatcher.DEFAULT_END
     fun setWakeEnd(c: Context, v: String) = sp(c).edit().putString("wakeEnd", v).apply()
 
+    /** Owner voiceprint (comma-separated floats), empty = not enrolled. */
+    fun ownerVoice(c: Context): String = sp(c).getString("ownerVoice", "") ?: ""
+    fun setOwnerVoice(c: Context, v: String) = sp(c).edit().putString("ownerVoice", v).apply()
+
+    /** Hands-free mode reacts only to the enrolled voice. */
+    fun ownerOnly(c: Context): Boolean = sp(c).getBoolean("ownerOnly", false)
+    fun setOwnerOnly(c: Context, v: Boolean) = sp(c).edit().putBoolean("ownerOnly", v).apply()
+
+    /** Minimum voiceprint similarity (0..1) to accept the owner. */
+    fun ownerThreshold(c: Context): Float = sp(c).getFloat("ownerThreshold", 0.45f)
+    fun setOwnerThreshold(c: Context, v: Float) = sp(c).edit().putFloat("ownerThreshold", v).apply()
+
     /** BCP-47 tag used for both speech recognition and TTS. */
     fun lang(c: Context): String = sp(c).getString("lang", "vi-VN") ?: "vi-VN"
     fun setLang(c: Context, v: String) = sp(c).edit().putString("lang", v).apply()

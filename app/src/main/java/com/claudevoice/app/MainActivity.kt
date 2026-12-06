@@ -41,6 +41,8 @@ class MainActivity : Activity() {
     private lateinit var micStatus: TextView
     private lateinit var overlayStatus: TextView
     private val googleRows = ArrayList<Triple<String, TextView, Button>>()
+    private lateinit var ownerStatus: TextView
+    private lateinit var ownerCheck: CheckBox
     private lateinit var a11yStatus: TextView
     private lateinit var claudeStatus: TextView
     private lateinit var startBtn: Button
@@ -191,7 +193,40 @@ class MainActivity : Activity() {
         })
         note("Đổi ngôn ngữ/tốc độ: tắt rồi bật lại bong bóng để áp dụng.")
 
-        header("4. Chạy")
+        header("4. Chỉ nghe giọng của bạn")
+        ownerStatus = note("")
+        ownerCheck = CheckBox(this).apply {
+            text = "Nói liên tục: chỉ phản hồi giọng đã đăng ký"
+            isChecked = Prefs.ownerOnly(this@MainActivity)
+            setOnCheckedChangeListener { _, c -> Prefs.setOwnerOnly(this@MainActivity, c) }
+        }
+        col.addView(ownerCheck)
+        note(
+            "Khi bật: bong bóng 🔐 tự nghe bằng micro, chỉ khi đúng giọng bạn (ví dụ nói \"Claude ơi\") " +
+                "mới kêu \"tíc\" và mời bạn nói, kết thúc bằng \"OK Claude\". Giọng người khác, TV bị bỏ qua. " +
+                "Mọi xử lý giọng nói diễn ra trên máy."
+        )
+        button("Đăng ký giọng của tôi") { startVoiceRecording(enroll = true) }
+        button("Thử giọng (xem điểm giống)") { startVoiceRecording(enroll = false) }
+        val thLabel = note("")
+        val th = SeekBar(this).apply {
+            max = 12 // 0.20 .. 0.80
+            progress = ((Prefs.ownerThreshold(this@MainActivity) - 0.20f) / 0.05f).toInt().coerceIn(0, 12)
+        }
+        fun showTh() {
+            thLabel.text = "Ngưỡng giống: %.2f (cao = khắt khe hơn, dễ từ chối nhầm giọng bạn)".format(0.20f + th.progress * 0.05f)
+        }
+        showTh()
+        th.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                Prefs.setOwnerThreshold(this@MainActivity, 0.20f + p * 0.05f); showTh()
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        col.addView(th)
+
+        header("5. Chạy")
         startBtn = button("Bật bong bóng & mở Claude") { start() }
         button("Tắt bong bóng") {
             startService(Intent(this, VoiceService::class.java).setAction(VoiceService.ACTION_STOP))
@@ -243,6 +278,74 @@ class MainActivity : Activity() {
         })
         col.addView(bar)
         note(hint)
+    }
+
+    private val enrollSentences = listOf(
+        "Hôm nay tôi muốn nhờ Claude giúp tôi một việc quan trọng.",
+        "Claude ơi, hãy viết cho tôi một đoạn mã kiểm tra dữ liệu.",
+        "Buổi sáng tôi thường đọc tin tức và uống một tách cà phê.",
+        "Một, hai, ba, bốn, năm, sáu, bảy, tám, chín, mười.",
+    )
+
+    /**
+     * Records from the microphone with the VAD. Enrol: collect ~12 s of speech and store the
+     * averaged voiceprint. Test: score each utterance against the enrolled voiceprint.
+     */
+    private fun startVoiceRecording(enroll: Boolean) {
+        if (!hasMic()) return toast("Cần cấp quyền micro trước")
+        if (!SpeakerGate.modelsAvailable(this)) return toast("Bản cài này thiếu mô hình nhận diện giọng")
+        if (!enroll && Prefs.ownerVoice(this).isBlank()) return toast("Hãy đăng ký giọng trước")
+        if (VoiceService.running) {
+            // The bubble may be using the microphone.
+            startService(Intent(this, VoiceService::class.java).setAction(VoiceService.ACTION_STOP))
+        }
+        val msg = TextView(this).apply {
+            setPadding(dp(20), dp(12), dp(20), dp(12))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        }
+        val embeddings = ArrayList<FloatArray>()
+        var speechSamples = 0
+        val needSamples = SpeakerGate.SAMPLE_RATE * 12
+        var listener: SpeakerGate.MicListener? = null
+        val dialog = android.app.AlertDialog.Builder(this)
+            .setTitle(if (enroll) "Đăng ký giọng" else "Thử giọng")
+            .setView(msg)
+            .setNegativeButton(if (enroll) "Huỷ" else "Xong") { _, _ -> }
+            .setOnDismissListener { listener?.stop(); refresh() }
+            .create()
+
+        fun showEnroll() {
+            val pct = (100 * speechSamples / needSamples).coerceAtMost(100)
+            msg.text = "Đọc to, tự nhiên các câu sau (khoảng 12 giây):\n\n" +
+                enrollSentences.joinToString("\n\n") { "• $it" } + "\n\nĐã thu: $pct%"
+        }
+        if (enroll) showEnroll() else msg.text = "Hãy nói một câu bất kỳ…"
+
+        listener = SpeakerGate.MicListener(this) onSeg@{ seg ->
+            if (enroll) {
+                val e = SpeakerGate.embed(this, seg) ?: return@onSeg
+                runOnUiThread {
+                    embeddings.add(e)
+                    speechSamples += seg.size
+                    showEnroll()
+                    if (speechSamples >= needSamples && embeddings.size >= 3) {
+                        Prefs.setOwnerVoice(this, SpeakerGate.encode(SpeakerGate.average(embeddings)))
+                        Logbook.add("owner enrolled from ${embeddings.size} utterances")
+                        toast("Đã đăng ký giọng của bạn ✅")
+                        dialog.dismiss()
+                    }
+                }
+            } else {
+                val score = SpeakerGate.ownerScore(this, seg) ?: return@onSeg
+                val th = Prefs.ownerThreshold(this)
+                runOnUiThread {
+                    msg.text = "Điểm giống: %.2f (ngưỡng %.2f)\n%s\n\nNói tiếp để thử lại, hoặc bấm Xong."
+                        .format(score, th, if (score >= th) "✅ Nhận ra giọng bạn" else "❌ Không khớp")
+                }
+            }
+        }
+        dialog.show()
+        listener?.start()
     }
 
     private fun regexField(value: String, save: (String) -> Unit) = EditText(this).apply {
@@ -297,6 +400,14 @@ class MainActivity : Activity() {
             else -> mark(false, "Trợ năng Claude Voice đang tắt (máy tự tắt sau mỗi lần cài bản mới)")
         }
         claudeStatus.text = mark(hasClaude(), "Đã cài app Claude")
+        val models = SpeakerGate.modelsAvailable(this)
+        val enrolled = Prefs.ownerVoice(this).isNotBlank()
+        ownerStatus.text = when {
+            !models -> "❌ Bản cài này thiếu mô hình nhận diện giọng"
+            enrolled -> mark(true, "Đã đăng ký giọng của bạn")
+            else -> mark(false, "Chưa đăng ký giọng (bấm \"Đăng ký giọng của tôi\")")
+        }
+        ownerCheck.isEnabled = models && enrolled
         startBtn.text = if (VoiceService.running) "Bong bóng đang chạy — mở Claude" else "Bật bong bóng & mở Claude"
     }
 

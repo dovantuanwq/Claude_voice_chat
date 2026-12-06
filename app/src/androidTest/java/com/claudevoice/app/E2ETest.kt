@@ -246,4 +246,58 @@ class E2ETest {
             Prefs.setMode(ctx, Prefs.MODE_PUSH)
         }
     }
+
+    /**
+     * Voice guard: another person's voice is rejected; the enrolled voice opens a message that
+     * is sent at "OK Claude". Audio is injected instead of the (silent) emulator microphone.
+     */
+    @Test
+    fun h_ownerVoiceGuard() {
+        val testAssets = inst.context.assets
+        fun wav(n: String) = SpeakerTest.readWav(testAssets.open("$n.wav").readBytes())
+        val owner = SpeakerGate.average(listOf("fangjun-sr-1", "fangjun-sr-2", "fangjun-sr-3").map {
+            SpeakerGate.embed(ctx, wav(it))!!
+        })
+        Prefs.setOwnerVoice(ctx, SpeakerGate.encode(owner))
+        Prefs.setOwnerOnly(ctx, true)
+        Prefs.setOwnerThreshold(ctx, 0.45f)
+        Prefs.setMode(ctx, Prefs.MODE_CONTINUOUS)
+        startVoiceService()
+        openFakeClaude()
+        val mark = Logbook.text().length
+        fun newLog() = Logbook.text().let { if (it.length >= mark) it.substring(mark) else it }
+        try {
+            inst.runOnMainSync { assertTrue(VoiceService.instance!!.ownerMode); VoiceService.instance!!.startOwnerGuard() }
+            waitFor(3000, "guard state") { VoiceService.instance!!.state == VoiceService.State.GUARD }
+
+            VoiceService.instance!!.onOwnerSegment(wav("leijun-test-sr-1"))
+            Thread.sleep(1000)
+            assertTrue("other voice not rejected:\n${newLog()}", newLog().contains("reject"))
+            var st: VoiceService.State? = null
+            inst.runOnMainSync { st = VoiceService.instance!!.state }
+            assertTrue("state after other voice: $st", st == VoiceService.State.GUARD)
+
+            VoiceService.instance!!.onOwnerSegment(wav("fangjun-test-sr-1"))
+            // As soon as the message is open, inject what the owner says (the emulator's speech
+            // recogniser hears only silence and may give up quickly).
+            val end = System.currentTimeMillis() + 8000
+            var injected = false
+            while (!injected && System.currentTimeMillis() < end) {
+                inst.runOnMainSync {
+                    val v = VoiceService.instance!!
+                    if (v.isCollecting) { v.onHeard("viết một câu chào OK Claude"); injected = true }
+                }
+                if (!injected) Thread.sleep(20)
+            }
+            assertTrue("owner not accepted:\n${newLog()}", injected && newLog().contains("ACCEPT"))
+            waitFor(10000, "message sent") { newLog().contains("bridge send: viết một câu chào") }
+            waitFor(90000, "reply finished") {
+                VoiceService.instance!!.state.let { it == VoiceService.State.IDLE || it == VoiceService.State.GUARD }
+            }
+        } finally {
+            Prefs.setOwnerOnly(ctx, false)
+            Prefs.setMode(ctx, Prefs.MODE_PUSH)
+            inst.runOnMainSync { VoiceService.instance?.stopOwnerGuard() }
+        }
+    }
 }

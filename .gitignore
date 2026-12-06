@@ -5,3 +5,8 @@ local.properties
 *.iml
 .DS_Store
 captures/
+# Downloaded by scripts/fetch-models.sh
+app/libs/
+app/src/main/assets/*.onnx
+app/src/androidTest/assets/
+app/src/main/java/com/k2fsa/

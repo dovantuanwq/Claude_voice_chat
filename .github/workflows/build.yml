@@ -14,8 +14,24 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-      - name: Build
-        run: chmod +x gradlew && ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :fakeclaude:assembleDebug --stacktrace
+      - uses: actions/cache@v4
+        with:
+          path: |
+            app/libs
+            app/src/main/assets/*.onnx
+            app/src/androidTest/assets
+          key: models-${{ hashFiles('scripts/fetch-models.sh') }}
+      - name: Download speaker models
+        run: ./scripts/fetch-models.sh
+      - name: Build for the emulator tests (x86_64)
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest :fakeclaude:assembleDebug -Pabis=x86_64 --stacktrace
+          mkdir -p test-apks
+          cp app/build/outputs/apk/debug/app-debug.apk test-apks/app-x86_64.apk
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk fakeclaude/build/outputs/apk/debug/fakeclaude-debug.apk test-apks/
+      - name: Build for phones (arm)
+        run: ./gradlew :app:assembleDebug -Pabis=arm64-v8a,armeabi-v7a
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
@@ -25,9 +41,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: test-apks
-          path: |
-            app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-            fakeclaude/build/outputs/apk/debug/fakeclaude-debug.apk
+          path: test-apks/
 
   emulator-test:
     needs: build
@@ -37,15 +51,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: ClaudeVoice-apk
-          path: app/build/outputs/apk/debug
-      - uses: actions/download-artifact@v4
-        with:
           name: test-apks
           path: test-apks
       - name: Place test APKs
         run: |
-          mkdir -p app/build/outputs/apk/androidTest/debug fakeclaude/build/outputs/apk/debug
+          mkdir -p app/build/outputs/apk/debug app/build/outputs/apk/androidTest/debug fakeclaude/build/outputs/apk/debug
+          find test-apks -name 'app-x86_64.apk' -exec cp {} app/build/outputs/apk/debug/app-debug.apk \;
           find test-apks -name 'app-debug-androidTest.apk' -exec cp {} app/build/outputs/apk/androidTest/debug/ \;
           find test-apks -name 'fakeclaude-debug.apk' -exec cp {} fakeclaude/build/outputs/apk/debug/ \;
       - name: Enable KVM

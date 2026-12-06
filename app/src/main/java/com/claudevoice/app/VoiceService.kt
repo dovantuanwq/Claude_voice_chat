@@ -49,7 +49,7 @@ import kotlin.math.min
 class VoiceService : Service(), TextToSpeech.OnInitListener,
     ClaudeBridgeService.Listener {
 
-    enum class State { IDLE, LISTENING, CONFIRM, WAITING, SPEAKING }
+    enum class State { IDLE, GUARD, LISTENING, CONFIRM, WAITING, SPEAKING }
 
     companion object {
         const val ACTION_STOP = "com.claudevoice.app.STOP"
@@ -127,6 +127,7 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         running = false
         instance = null
         handler.removeCallbacksAndMessages(null)
+        stopOwnerGuard()
         ClaudeBridgeService.instance?.cancelTracking(clickStop = false)
         recognizer?.destroy()
         recognizer = null
@@ -289,16 +290,13 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
                 sessionActive = true
                 resetWake()
                 lastWakeActivity = SystemClock.uptimeMillis()
-                startListening()
+                listenAgain()
             }
-            state == State.CONFIRM -> {
-                // Cancel the pending message and listen again.
-                cancelPendingSend(showToast = false)
-                startListening()
-            }
-            state == State.SPEAKING || state == State.WAITING -> {
-                interruptReply()
-                startListening()
+            state == State.CONFIRM || state == State.SPEAKING || state == State.WAITING -> {
+                // Cancel / interrupt, then let the user speak again. A tap is explicit intent,
+                // so with the voice guard on, start the message right away.
+                if (state == State.CONFIRM) cancelPendingSend(showToast = false) else interruptReply()
+                if (ownerMode) onOwnerDetected() else startListening()
             }
             else -> {
                 endSession()
@@ -319,6 +317,7 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
             State.WAITING -> 0xFFFB8C00.toInt() to "⏳"
             State.SPEAKING -> 0xFF43A047.toInt() to "🔊"
             State.CONFIRM -> 0xFF8E24AA.toInt() to "✉️"
+            State.GUARD -> 0xFF37474F.toInt() to "🔐"
         }
         bubble.text = icon
         bubble.background = GradientDrawable().apply {
@@ -562,7 +561,7 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
     }
 
     private val restartListening = Runnable {
-        if (sessionActive && state == State.IDLE) startListening()
+        if (sessionActive && state == State.IDLE) listenAgain()
     }
 
     private inner class SessionListener(private val id: Int) : RecognitionListener {
@@ -684,10 +683,94 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
     // ---------------------------------------------------------------- wake phrases
 
     private var wakeCollecting = false
+    internal val isCollecting get() = wakeCollecting
     private var wakeBuffer = ""
     private var lastWakeActivity = 0L
 
-    private val wakeMode get() = continuous && Prefs.wakeWords(this)
+    private val wakeMode get() = continuous && (Prefs.wakeWords(this) || ownerMode)
+
+    /** Hands-free and only the enrolled voice may start a message. */
+    internal val ownerMode
+        get() = continuous && Prefs.ownerOnly(this) && Prefs.ownerVoice(this).isNotBlank() &&
+            SpeakerGate.modelsAvailable(this)
+
+    /** Next listening step in the hands-free loop. */
+    private fun listenAgain() {
+        if (ownerMode && !wakeCollecting) startOwnerGuard() else startListening()
+    }
+
+    // ---------------------------------------------------------------- owner voice guard
+
+    private var micListener: SpeakerGate.MicListener? = null
+    private var guardSession = 0
+
+    /**
+     * Waits for the owner's voice with our own microphone + on-device speaker check (no Google
+     * recogniser, no beeps). The owner speaking (e.g. "Claude ơi") opens a message.
+     */
+    internal fun startOwnerGuard() {
+        handler.removeCallbacks(restartListening)
+        stopRecognizer()
+        recognizer?.destroy()
+        recognizer = null
+        stopOwnerGuard()
+        val session = ++guardSession
+        setState(State.GUARD)
+        showLabel("🔐 Chỉ nghe giọng của bạn. Nói \"Claude ơi\" để bắt đầu")
+        Logbook.add("owner guard on")
+        handler.removeCallbacks(guardIdle)
+        handler.postDelayed(guardIdle, 30 * 60_000L)
+        micListener = SpeakerGate.MicListener(this) { seg -> onOwnerSegment(seg, session) }.also { it.start() }
+    }
+
+    private val guardIdle = Runnable {
+        if (state == State.GUARD) {
+            endSession()
+            toastLabel("30 phút không có ai gọi, đã dừng nghe")
+        }
+    }
+
+    internal fun stopOwnerGuard() {
+        handler.removeCallbacks(guardIdle)
+        micListener?.stop()
+        micListener = null
+    }
+
+    /** Called on a background thread with one utterance of microphone audio. */
+    internal fun onOwnerSegment(samples: FloatArray, session: Int = guardSession) {
+        val score = try {
+            SpeakerGate.ownerScore(this, samples)
+        } catch (e: Exception) {
+            Logbook.add("owner: scoring failed: $e")
+            null
+        } ?: return
+        val threshold = Prefs.ownerThreshold(this)
+        val ok = score >= threshold
+        Logbook.add("owner: %.2fs score=%.2f threshold=%.2f %s".format(
+            samples.size / SpeakerGate.SAMPLE_RATE.toFloat(), score, threshold, if (ok) "ACCEPT" else "reject"))
+        handler.post {
+            if (session != guardSession || state != State.GUARD) return@post
+            if (ok) onOwnerDetected() else toastLabel("🔐 Không phải giọng đã đăng ký (%.2f)".format(score), 2000)
+        }
+    }
+
+    private fun onOwnerDetected() {
+        stopOwnerGuard()
+        guardSession++
+        try {
+            android.media.ToneGenerator(android.media.AudioManager.STREAM_NOTIFICATION, 80)
+                .startTone(android.media.ToneGenerator.TONE_PROP_ACK, 150)
+        } catch (_: Exception) {
+        }
+        wakeCollecting = true
+        wakeBuffer = ""
+        lastWakeActivity = SystemClock.uptimeMillis()
+        handler.removeCallbacks(wakeTimeout)
+        handler.postDelayed(wakeTimeout, 60_000)
+        setState(State.IDLE)
+        startListening()
+        showLabel("📝 Mời bạn nói, kết thúc bằng \"OK Claude\"")
+    }
 
     /** Collecting a message for too long with nothing said: drop it. */
     private val wakeTimeout = Runnable {
@@ -696,6 +779,7 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
             resetWake()
             toastLabel("Quá 60 giây không nói tiếp, đã huỷ câu")
             if (state == State.LISTENING) setState(State.LISTENING)
+            if (ownerMode && sessionActive && state == State.LISTENING) startOwnerGuard()
         }
     }
 
@@ -712,6 +796,12 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         if (!wakeMode) {
             val t = KeywordMatcher.strip(text, starts, ends)
             if (t.isEmpty()) onNothingHeard() else queueSend(t)
+            return
+        }
+        if (ownerMode && !wakeCollecting) {
+            // Only the voice guard may open a message; ignore stray recognition results.
+            Logbook.add("wake: ignored (voice guard, not collecting): $text")
+            keepListening()
             return
         }
         lastWakeActivity = SystemClock.uptimeMillis()
@@ -894,6 +984,8 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
 
     private fun endSession() {
         resetWake()
+        guardSession++
+        stopOwnerGuard()
         sessionActive = false
         silentRetries = 0
         handler.removeCallbacks(restartListening)
