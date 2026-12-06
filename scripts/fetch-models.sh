@@ -11,7 +11,7 @@ get() { [ -s "$2" ] || { echo "download $1"; curl -fsSL --retry 3 -o "$2" "$1"; 
 mkdir -p app/libs app/src/main/assets app/src/androidTest/assets
 get "$B/v$V/sherpa-onnx-static-link-onnxruntime-$V.aar" app/libs/sherpa-onnx.aar
 get "$B/asr-models/silero_vad.onnx" app/src/main/assets/silero_vad.onnx
-get "$B/speaker-recongition-models/wespeaker_en_voxceleb_resnet34_LM.onnx" app/src/main/assets/wespeaker_en_voxceleb_resnet34_LM.onnx
+get "$B/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx" app/src/main/assets/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx
 for w in fangjun-sr-1 fangjun-sr-2 fangjun-sr-3 fangjun-test-sr-1 fangjun-test-sr-2 leijun-sr-1 leijun-test-sr-1 leijun-test-sr-2 liudehua-test-sr-1; do
   get "$B/speaker-recongition-models/$w.wav" "app/src/androidTest/assets/$w.wav"
 done

@@ -20,9 +20,9 @@ jobs:
             app/libs
             app/src/main/assets/*.onnx
             app/src/androidTest/assets
-          key: models-bench-${{ hashFiles('scripts/fetch-models.sh') }}
+          key: models-${{ hashFiles('scripts/fetch-models.sh') }}
       - name: Download speaker models
-        run: BENCH_MODELS=1 ./scripts/fetch-models.sh
+        run: ./scripts/fetch-models.sh
       - name: Build for the emulator tests (x86_64)
         run: |
           chmod +x gradlew

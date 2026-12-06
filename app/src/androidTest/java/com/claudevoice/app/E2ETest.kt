@@ -260,7 +260,7 @@ class E2ETest {
         })
         Prefs.setOwnerVoice(ctx, SpeakerGate.encode(owner))
         Prefs.setOwnerOnly(ctx, true)
-        Prefs.setOwnerThreshold(ctx, 0.45f)
+        Prefs.setOwnerThreshold(ctx, 0.5f)
         Prefs.setMode(ctx, Prefs.MODE_CONTINUOUS)
         startVoiceService()
         openFakeClaude()

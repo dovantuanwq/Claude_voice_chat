@@ -58,7 +58,7 @@ class SpeakerTest {
         val owner = SpeakerGate.average(listOf("fangjun-sr-1", "fangjun-sr-2", "fangjun-sr-3").map {
             SpeakerGate.embed(ctx, wav(it))!!
         })
-        val th = 0.45f
+        val th = 0.5f
         val same = listOf("fangjun-test-sr-1", "fangjun-test-sr-2").map { it to score(owner, it) }
         val other = listOf("leijun-sr-1", "leijun-test-sr-1", "leijun-test-sr-2", "liudehua-test-sr-1")
             .map { it to score(owner, it) }

@@ -19,7 +19,7 @@ import kotlin.math.sqrt
  */
 object SpeakerGate {
     const val SAMPLE_RATE = 16000
-    private const val MODEL = "wespeaker_en_voxceleb_resnet34_LM.onnx"
+    private const val MODEL = "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
     private const val VAD_MODEL = "silero_vad.onnx"
 
     /** Shorter utterances give unreliable voiceprints. */

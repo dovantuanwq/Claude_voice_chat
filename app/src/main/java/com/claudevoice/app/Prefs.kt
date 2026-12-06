@@ -46,7 +46,7 @@ object Prefs {
     fun setOwnerOnly(c: Context, v: Boolean) = sp(c).edit().putBoolean("ownerOnly", v).apply()
 
     /** Minimum voiceprint similarity (0..1) to accept the owner. */
-    fun ownerThreshold(c: Context): Float = sp(c).getFloat("ownerThreshold", 0.45f)
+    fun ownerThreshold(c: Context): Float = sp(c).getFloat("ownerThreshold", 0.5f)
     fun setOwnerThreshold(c: Context, v: Float) = sp(c).edit().putFloat("ownerThreshold", v).apply()
 
     /** BCP-47 tag used for both speech recognition and TTS. */
