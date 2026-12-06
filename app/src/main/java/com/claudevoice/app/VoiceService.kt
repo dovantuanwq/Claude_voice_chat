@@ -514,15 +514,40 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
 
     // ---------------------------------------------------------------- TTS
 
+    private val triedEngines = HashSet<String>()
+    private var currentEngine: String? = null
+
+    /** Next installed TTS engine to try (Google first), or null if all were tried. */
+    private fun nextEngine(engine: TextToSpeech): String? =
+        engine.engines.map { it.name }
+            .sortedBy { if (it == "com.google.android.tts") 0 else 1 }
+            .firstOrNull { it !in triedEngines }
+
+    private fun switchEngine(name: String) {
+        tts?.shutdown()
+        currentEngine = name
+        tts = TextToSpeech(this, this, name)
+    }
+
     override fun onInit(status: Int) {
         val engine = tts ?: return
-        if (status != TextToSpeech.SUCCESS) {
-            toastLabel("Không khởi động được giọng đọc")
-            return
-        }
-        val res = engine.setLanguage(Locale.forLanguageTag(Prefs.lang(this)))
+        val name = currentEngine ?: engine.defaultEngine
+        triedEngines.add(name)
+        val res = if (status == TextToSpeech.SUCCESS)
+            engine.setLanguage(Locale.forLanguageTag(Prefs.lang(this)))
+        else TextToSpeech.LANG_NOT_SUPPORTED
         if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-            toastLabel("Chưa có giọng đọc cho ngôn ngữ này. Cài trong Cài đặt > Chuyển văn bản thành giọng nói.", 6000)
+            // The default engine (often the phone maker's) may lack Vietnamese: try other installed engines.
+            val next = nextEngine(engine)
+            if (next != null) {
+                switchEngine(next)
+                return
+            }
+            toastLabel(
+                "Máy chưa có giọng đọc cho ngôn ngữ này. Cài \"Dịch vụ lời nói của Google\" (Speech Services by Google) " +
+                    "trên Play Store, rồi tải giọng Tiếng Việt trong đó.", 8000
+            )
+            if (status != TextToSpeech.SUCCESS) return
         }
         engine.setSpeechRate(Prefs.speechRate(this))
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
