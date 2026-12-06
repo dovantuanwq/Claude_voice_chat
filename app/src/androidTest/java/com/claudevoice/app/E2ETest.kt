@@ -217,4 +217,33 @@ class E2ETest {
             Prefs.setSendDelayMs(ctx, 0)
         }
     }
+
+    /** Hands-free wake phrases: only "Claude ơi … OK Claude" is sent, across several utterances. */
+    @Test
+    fun g_wakePhrases() {
+        startVoiceService()
+        openFakeClaude()
+        Prefs.setMode(ctx, Prefs.MODE_CONTINUOUS)
+        Prefs.setWakeWords(ctx, true)
+        val mark = Logbook.text().length
+        fun newLog() = Logbook.text().let { if (it.length >= mark) it.substring(mark) else it }
+        try {
+            inst.runOnMainSync {
+                val s = VoiceService.instance!!
+                s.onHeard("tiếng tivi ở phòng bên")
+                s.onHeard("Cloud ơi, viết cho tôi")
+                s.onHeard("một câu chào")
+            }
+            Thread.sleep(1500)
+            assertFalse("sent too early:\n${newLog()}", newLog().contains("bridge send: "))
+            inst.runOnMainSync { VoiceService.instance!!.onHeard("buổi sáng. OK Claude") }
+            waitFor(10000, "wake message sent") {
+                Logbook.text().contains("bridge send: viết cho tôi một câu chào buổi sáng")
+            }
+            assertFalse(newLog().contains("bridge send: tiếng tivi"))
+            waitFor(90000, "reply finished") { VoiceService.instance!!.state == VoiceService.State.IDLE }
+        } finally {
+            Prefs.setMode(ctx, Prefs.MODE_PUSH)
+        }
+    }
 }

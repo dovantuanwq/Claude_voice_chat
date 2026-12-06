@@ -287,6 +287,8 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         when {
             !sessionActive -> {
                 sessionActive = true
+                resetWake()
+                lastWakeActivity = SystemClock.uptimeMillis()
                 startListening()
             }
             state == State.CONFIRM -> {
@@ -309,7 +311,11 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         state = s
         val (color, icon) = when (s) {
             State.IDLE -> (if (sessionActive) 0xFF3949AB.toInt() else 0xFF607D8B.toInt()) to "🎤"
-            State.LISTENING -> 0xFFE53935.toInt() to "👂"
+            State.LISTENING -> 0xFFE53935.toInt() to when {
+                !wakeMode -> "👂"
+                wakeCollecting -> "📝"
+                else -> "💤"
+            }
             State.WAITING -> 0xFFFB8C00.toInt() to "⏳"
             State.SPEAKING -> 0xFF43A047.toInt() to "🔊"
             State.CONFIRM -> 0xFF8E24AA.toInt() to "✉️"
@@ -437,7 +443,13 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         recognizer = rec
 
         setState(State.LISTENING)
-        showLabel("Đang nghe…")
+        showLabel(
+            when {
+                !wakeMode -> "Đang nghe…"
+                wakeCollecting -> "📝 $wakeBuffer\n(nói \"OK Claude\" để gửi)"
+                else -> "Nói \"Claude ơi …\", kết thúc bằng \"OK Claude\""
+            }
+        )
         Logbook.add("listen #$session via $key lang=${Prefs.lang(this)}")
         rec.startListening(recognizerIntent())
         armListenWatchdogs(session)
@@ -583,7 +595,7 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
             Logbook.add("results #$id: ${text ?: "(empty)"}")
             if (text.isNullOrEmpty()) onNothingHeard() else {
                 silentRetries = 0
-                queueSend(text)
+                onHeard(text)
             }
         }
 
@@ -649,6 +661,16 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
 
     private fun onNothingHeard() {
         setState(State.IDLE)
+        if (wakeMode && sessionActive) {
+            // Waiting for "Claude ơi": keep listening, but stop after 30 idle minutes to save battery.
+            if (SystemClock.uptimeMillis() - lastWakeActivity > 30 * 60_000L) {
+                endSession()
+                toastLabel("30 phút không có ai gọi, đã dừng nghe")
+            } else {
+                handler.postDelayed(restartListening, 300)
+            }
+            return
+        }
         showLabel("")
         // In the hands-free loop keep listening, but give up after a while to save battery.
         if (sessionActive && ++silentRetries <= 20) {
@@ -657,6 +679,63 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
             endSession()
             toastLabel("Không nghe thấy gì, đã dừng")
         }
+    }
+
+    // ---------------------------------------------------------------- wake phrases
+
+    private var wakeCollecting = false
+    private var wakeBuffer = ""
+    private var lastWakeActivity = 0L
+
+    private val wakeMode get() = continuous && Prefs.wakeWords(this)
+
+    /** Collecting a message for too long with nothing said: drop it. */
+    private val wakeTimeout = Runnable {
+        if (wakeCollecting) {
+            Logbook.add("wake: timed out, dropping \"$wakeBuffer\"")
+            resetWake()
+            toastLabel("Quá 60 giây không nói tiếp, đã huỷ câu")
+            if (state == State.LISTENING) setState(State.LISTENING)
+        }
+    }
+
+    private fun resetWake() {
+        wakeCollecting = false
+        wakeBuffer = ""
+        handler.removeCallbacks(wakeTimeout)
+    }
+
+    /** A recognised utterance: apply wake phrases (hands-free) or strip them (push-to-talk). */
+    internal fun onHeard(text: String) {
+        val starts = KeywordMatcher.parseList(Prefs.wakeStart(this))
+        val ends = KeywordMatcher.parseList(Prefs.wakeEnd(this))
+        if (!wakeMode) {
+            val t = KeywordMatcher.strip(text, starts, ends)
+            if (t.isEmpty()) onNothingHeard() else queueSend(t)
+            return
+        }
+        lastWakeActivity = SystemClock.uptimeMillis()
+        val step = KeywordMatcher.step(wakeCollecting, wakeBuffer, text, starts, ends)
+        Logbook.add("wake: heard \"$text\" -> collecting=${step.collecting} send=${step.send}")
+        wakeCollecting = step.collecting
+        wakeBuffer = step.buffer
+        handler.removeCallbacks(wakeTimeout)
+        when {
+            step.send != null -> queueSend(step.send)
+            wakeCollecting -> {
+                handler.postDelayed(wakeTimeout, 60_000)
+                keepListening()
+                showLabel("📝 $wakeBuffer\n(nói \"OK Claude\" để gửi)")
+            }
+            else -> keepListening()
+        }
+    }
+
+    /** Hands-free: carry on listening after an utterance that didn't produce a message. */
+    private fun keepListening() {
+        setState(State.IDLE)
+        silentRetries = 0
+        if (sessionActive) handler.postDelayed(restartListening, 200)
     }
 
     // ---------------------------------------------------------------- send delay
@@ -814,6 +893,7 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
     }
 
     private fun endSession() {
+        resetWake()
         sessionActive = false
         silentRetries = 0
         handler.removeCallbacks(restartListening)

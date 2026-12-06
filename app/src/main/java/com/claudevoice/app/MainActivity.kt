@@ -131,6 +131,17 @@ class MainActivity : Activity() {
                 "• Kéo bong bóng để di chuyển."
         )
 
+        col.addView(CheckBox(this).apply {
+            text = "Nói liên tục: chỉ gửi khi nói \"Claude ơi …\" và kết thúc bằng \"OK Claude\""
+            isChecked = Prefs.wakeWords(this@MainActivity)
+            setOnCheckedChangeListener { _, c -> Prefs.setWakeWords(this@MainActivity, c) }
+        })
+        note("Cách gọi bắt đầu (cách nhau bằng dấu phẩy, không cần dấu tiếng Việt):")
+        col.addView(regexField(Prefs.wakeStart(this)) { Prefs.setWakeStart(this, it) }.apply { setSingleLine(false) })
+        note("Cách nói kết thúc để gửi:")
+        col.addView(regexField(Prefs.wakeEnd(this)) { Prefs.setWakeEnd(this, it) }.apply { setSingleLine(false) })
+        note("Nếu máy nghe nhầm \"Claude\" thành từ khác, xem trong nhật ký (dòng \"wake: heard\") rồi thêm vào danh sách.")
+
         slider(
             "Im lặng bao lâu thì kết thúc câu", 500, 5000, 250,
             Prefs.silenceMs(this), { Prefs.setSilenceMs(this, it) },

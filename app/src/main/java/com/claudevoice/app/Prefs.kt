@@ -25,6 +25,18 @@ object Prefs {
     fun sendDelayMs(c: Context): Int = sp(c).getInt("sendDelayMs", 1000)
     fun setSendDelayMs(c: Context, v: Int) = sp(c).edit().putInt("sendDelayMs", v).apply()
 
+    /** Hands-free mode only sends "Claude ơi … OK Claude". */
+    fun wakeWords(c: Context): Boolean = sp(c).getBoolean("wakeWords", true)
+    fun setWakeWords(c: Context, v: Boolean) = sp(c).edit().putBoolean("wakeWords", v).apply()
+
+    fun wakeStart(c: Context): String =
+        sp(c).getString("wakeStart", null)?.takeIf { it.isNotBlank() } ?: KeywordMatcher.DEFAULT_START
+    fun setWakeStart(c: Context, v: String) = sp(c).edit().putString("wakeStart", v).apply()
+
+    fun wakeEnd(c: Context): String =
+        sp(c).getString("wakeEnd", null)?.takeIf { it.isNotBlank() } ?: KeywordMatcher.DEFAULT_END
+    fun setWakeEnd(c: Context, v: String) = sp(c).edit().putString("wakeEnd", v).apply()
+
     /** BCP-47 tag used for both speech recognition and TTS. */
     fun lang(c: Context): String = sp(c).getString("lang", "vi-VN") ?: "vi-VN"
     fun setLang(c: Context, v: String) = sp(c).edit().putString("lang", v).apply()
