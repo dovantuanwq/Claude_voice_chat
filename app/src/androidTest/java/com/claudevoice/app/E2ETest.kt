@@ -65,6 +65,7 @@ class E2ETest {
         Prefs.setLang(ctx, "vi-VN")
         Prefs.setAutoRead(ctx, true)
         Prefs.setSkipCode(ctx, true)
+        Prefs.setSendDelayMs(ctx, 0)
         if (ClaudeBridgeService.instance == null) {
             // Starting the instrumentation restarts our process, which unbinds the accessibility
             // service: toggle it off and on so the system binds it into this process.
@@ -191,5 +192,29 @@ class E2ETest {
         assertTrue("log:\n$log", log.contains("recognizer rotate (service lacks mic permission)"))
         // Let any retry settle so later tests start clean.
         waitFor(75000, "listening to end") { VoiceService.instance!!.state != VoiceService.State.LISTENING }
+    }
+
+    /** Send delay: the message waits (purple bubble), a tap cancels it, otherwise it is sent. */
+    @Test
+    fun f_sendDelayCancelAndSend() {
+        startVoiceService()
+        openFakeClaude()
+        Prefs.setSendDelayMs(ctx, 2000)
+        try {
+            inst.runOnMainSync { VoiceService.instance!!.queueSend("tin bị huỷ") }
+            waitFor(2000, "confirm state") { VoiceService.instance!!.state == VoiceService.State.CONFIRM }
+            inst.runOnMainSync { VoiceService.instance!!.cancelPendingSend(showToast = true) }
+            Thread.sleep(3000)
+            assertFalse("cancelled message was sent:\n${Logbook.text()}", Logbook.text().contains("bridge send: tin bị huỷ"))
+
+            val t0 = System.currentTimeMillis()
+            inst.runOnMainSync { VoiceService.instance!!.queueSend("tin được gửi") }
+            waitFor(10000, "message sent after delay") { Logbook.text().contains("bridge send: tin được gửi") }
+            val waited = System.currentTimeMillis() - t0
+            assertTrue("sent too early: ${waited}ms", waited >= 1800)
+            waitFor(90000, "reply finished") { VoiceService.instance!!.state == VoiceService.State.IDLE }
+        } finally {
+            Prefs.setSendDelayMs(ctx, 0)
+        }
     }
 }

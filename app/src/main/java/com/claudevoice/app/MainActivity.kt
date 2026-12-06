@@ -131,6 +131,18 @@ class MainActivity : Activity() {
                 "• Kéo bong bóng để di chuyển."
         )
 
+        slider(
+            "Im lặng bao lâu thì kết thúc câu", 500, 5000, 250,
+            Prefs.silenceMs(this), { Prefs.setSilenceMs(this, it) },
+            "Ngắn: gửi nhanh khi bạn ngừng nói. Dài: cho phép ngập ngừng giữa câu. " +
+                "(Một số bộ nhận giọng nói của Google có thể bỏ qua cài đặt này.)"
+        )
+        slider(
+            "Chờ trước khi gửi", 0, 5000, 250,
+            Prefs.sendDelayMs(this), { Prefs.setSendDelayMs(this, it) },
+            "Bong bóng màu tím ✉️ hiện câu bạn vừa nói; chạm vào bong bóng để huỷ, không gửi."
+        )
+
         header("3. Ngôn ngữ & giọng đọc")
         val langGroup = RadioGroup(this)
         val vi = RadioButton(this).apply { text = "Tiếng Việt"; id = View.generateViewId() }
@@ -199,6 +211,27 @@ class MainActivity : Activity() {
                 toast("Đã sao chép ${dump.length} ký tự")
             }
         }
+    }
+
+    /** Labelled seek bar for a millisecond setting, shown in seconds. */
+    private fun slider(title: String, min: Int, max: Int, step: Int, value: Int, save: (Int) -> Unit, hint: String) {
+        val label = note("")
+        fun show(ms: Int) { label.text = "%s: %.2fs".format(title, ms / 1000f) }
+        val bar = SeekBar(this).apply {
+            this.max = (max - min) / step
+            progress = ((value.coerceIn(min, max) - min) / step)
+        }
+        show(min + bar.progress * step)
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                val ms = min + p * step
+                save(ms); show(ms)
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
+        col.addView(bar)
+        note(hint)
     }
 
     private fun regexField(value: String, save: (String) -> Unit) = EditText(this).apply {

@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognitionService
 import android.speech.RecognizerIntent
@@ -48,7 +49,7 @@ import kotlin.math.min
 class VoiceService : Service(), TextToSpeech.OnInitListener,
     ClaudeBridgeService.Listener {
 
-    enum class State { IDLE, LISTENING, WAITING, SPEAKING }
+    enum class State { IDLE, LISTENING, CONFIRM, WAITING, SPEAKING }
 
     companion object {
         const val ACTION_STOP = "com.claudevoice.app.STOP"
@@ -242,6 +243,9 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
                     moved = false; pttStarted = false; longPressed = false
                     if (continuous) {
                         handler.postDelayed(longPress, 800)
+                    } else if (state == State.CONFIRM) {
+                        // Tap during the send delay = cancel that message.
+                        cancelPendingSend(showToast = true)
                     } else {
                         interruptReply()
                         pttStarted = startListening()
@@ -285,6 +289,11 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
                 sessionActive = true
                 startListening()
             }
+            state == State.CONFIRM -> {
+                // Cancel the pending message and listen again.
+                cancelPendingSend(showToast = false)
+                startListening()
+            }
             state == State.SPEAKING || state == State.WAITING -> {
                 interruptReply()
                 startListening()
@@ -303,6 +312,7 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
             State.LISTENING -> 0xFFE53935.toInt() to "👂"
             State.WAITING -> 0xFFFB8C00.toInt() to "⏳"
             State.SPEAKING -> 0xFF43A047.toInt() to "🔊"
+            State.CONFIRM -> 0xFF8E24AA.toInt() to "✉️"
         }
         bubble.text = icon
         bubble.background = GradientDrawable().apply {
@@ -387,11 +397,11 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         putExtra(RecognizerIntent.EXTRA_LANGUAGE, Prefs.lang(this@VoiceService))
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
-        if (!continuous) {
-            // Push-to-talk: let the user pause without being cut off.
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 5000L)
-        }
+        // How long a pause ends the sentence (user setting). Push-to-talk ends on release anyway,
+        // so allow at least 3 s of pause there.
+        val silence = Prefs.silenceMs(this@VoiceService).let { if (continuous) it else maxOf(it, 3000) }.toLong()
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, silence)
+        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, silence)
     }
 
     /** @return true if listening actually started. */
@@ -573,7 +583,7 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
             Logbook.add("results #$id: ${text ?: "(empty)"}")
             if (text.isNullOrEmpty()) onNothingHeard() else {
                 silentRetries = 0
-                handleUtterance(text)
+                queueSend(text)
             }
         }
 
@@ -647,6 +657,49 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
             endSession()
             toastLabel("Không nghe thấy gì, đã dừng")
         }
+    }
+
+    // ---------------------------------------------------------------- send delay
+
+    private var pendingText: String? = null
+    private var sendAt = 0L
+
+    private val pendingTick = object : Runnable {
+        override fun run() {
+            val text = pendingText ?: return
+            val left = sendAt - SystemClock.uptimeMillis()
+            if (left <= 0) {
+                pendingText = null
+                handleUtterance(text)
+            } else {
+                showLabel("Gửi sau %.1fs (chạm để huỷ):\n%s".format(left / 1000f, text))
+                handler.postDelayed(this, min(left, 100L))
+            }
+        }
+    }
+
+    /** Sends [text] after the user-set delay, during which a tap on the bubble cancels it. */
+    internal fun queueSend(text: String) {
+        val delay = Prefs.sendDelayMs(this)
+        Logbook.add("heard: $text (send delay ${delay}ms)")
+        if (delay <= 0) {
+            handleUtterance(text)
+            return
+        }
+        pendingText = text
+        sendAt = SystemClock.uptimeMillis() + delay
+        setState(State.CONFIRM)
+        handler.removeCallbacks(pendingTick)
+        handler.post(pendingTick)
+    }
+
+    internal fun cancelPendingSend(showToast: Boolean) {
+        if (pendingText == null) return
+        Logbook.add("send cancelled: $pendingText")
+        pendingText = null
+        handler.removeCallbacks(pendingTick)
+        setState(State.IDLE)
+        if (showToast) toastLabel("Đã huỷ, không gửi") else showLabel("")
     }
 
     internal fun handleUtterance(text: String) {
@@ -746,6 +799,10 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
 
     /** Stops reading aloud and (if Claude is still writing) presses Claude's Stop button. */
     private fun interruptReply() {
+        if (state == State.CONFIRM) {
+            cancelPendingSend(showToast = false)
+            return
+        }
         if (state != State.SPEAKING && state != State.WAITING) return
         tts?.stop()
         pendingUtterances = 0

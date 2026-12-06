@@ -17,6 +17,14 @@ object Prefs {
     fun mode(c: Context): String = sp(c).getString("mode", MODE_PUSH) ?: MODE_PUSH
     fun setMode(c: Context, v: String) = sp(c).edit().putString("mode", v).apply()
 
+    /** Pause (ms) that ends a sentence. Lower = sends sooner, higher = tolerates hesitation. */
+    fun silenceMs(c: Context): Int = sp(c).getInt("silenceMs", 1500)
+    fun setSilenceMs(c: Context, v: Int) = sp(c).edit().putInt("silenceMs", v).apply()
+
+    /** Delay (ms) between recognising speech and sending it; a tap cancels meanwhile. */
+    fun sendDelayMs(c: Context): Int = sp(c).getInt("sendDelayMs", 1000)
+    fun setSendDelayMs(c: Context, v: Int) = sp(c).edit().putInt("sendDelayMs", v).apply()
+
     /** BCP-47 tag used for both speech recognition and TTS. */
     fun lang(c: Context): String = sp(c).getString("lang", "vi-VN") ?: "vi-VN"
     fun setLang(c: Context, v: String) = sp(c).edit().putString("lang", v).apply()
