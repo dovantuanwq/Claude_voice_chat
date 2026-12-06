@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
@@ -17,6 +18,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
@@ -317,6 +319,7 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
     /** @return true if listening actually started. */
     private fun startListening(): Boolean {
         handler.removeCallbacks(restartListening)
+        handler.removeCallbacks(retryListening)
         if (ClaudeBridgeService.instance == null) {
             toastLabel("Chưa bật Trợ năng cho Claude Voice")
             sessionActive = false
@@ -330,7 +333,7 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
             return false
         }
         tts?.stop()
-        val rec = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).also {
+        val rec = recognizer ?: createRecognizer().also {
             it.setRecognitionListener(this)
             recognizer = it
         }
@@ -356,6 +359,11 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
         recognizer?.cancel()
         showLabel("")
         setState(State.IDLE)
+    }
+
+    /** Retry with another recognizer, in either mode. */
+    private val retryListening = Runnable {
+        if (state == State.IDLE) startListening()
     }
 
     private val restartListening = Runnable {
@@ -390,9 +398,67 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
         }
     }
 
+    private val triedRecognizers = HashSet<String>()
+    private var recognizerComponent: ComponentName? = null
+
+    /** Installed speech recognition services, Google's first (phone makers' ones often lack Vietnamese). */
+    private fun recognitionServices(): List<ComponentName> =
+        packageManager.queryIntentServices(Intent(RecognitionService.SERVICE_INTERFACE), 0)
+            .map { ComponentName(it.serviceInfo.packageName, it.serviceInfo.name) }
+            .sortedBy {
+                when (it.packageName) {
+                    "com.google.android.googlequicksearchbox" -> 0
+                    "com.google.android.tts" -> 1
+                    else -> 2
+                }
+            }
+
+    private fun createRecognizer(): SpeechRecognizer {
+        val comp = recognizerComponent
+            ?: recognitionServices().firstOrNull { it.flattenToString() !in triedRecognizers }
+        recognizerComponent = comp
+        return if (comp != null) SpeechRecognizer.createSpeechRecognizer(this, comp)
+        else SpeechRecognizer.createSpeechRecognizer(this)
+    }
+
+    /** Current recognizer can't do this language: move on to the next installed one. */
+    private fun tryNextRecognizer(): Boolean {
+        recognizerComponent?.let { triedRecognizers.add(it.flattenToString()) }
+        val next = recognitionServices().firstOrNull { it.flattenToString() !in triedRecognizers }
+            ?: return false
+        recognizer?.destroy()
+        recognizer = null
+        recognizerComponent = next
+        return true
+    }
+
+    private fun errorText(error: Int): String = when (error) {
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+        SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "Lỗi mạng khi nhận giọng nói"
+        SpeechRecognizer.ERROR_AUDIO -> "Lỗi micro (ứng dụng khác đang dùng?)"
+        SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "Nhận giọng nói quá nhiều lần, thử lại sau"
+        else -> "Lỗi nhận giọng nói ($error)"
+    }
+
     override fun onError(error: Int) {
         if (state != State.LISTENING) return
         when (error) {
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
+                setState(State.IDLE)
+                if (tryNextRecognizer()) {
+                    handler.postDelayed(retryListening, 300)
+                } else {
+                    triedRecognizers.clear()
+                    recognizerComponent = null
+                    recognizer?.destroy()
+                    recognizer = null
+                    endSession()
+                    toastLabel(
+                        "Máy chưa nhận được giọng tiếng Việt. Cài/cập nhật app \"Google\" trên Play Store " +
+                            "(và tải gói Tiếng Việt trong Speech Recognition & Synthesis).", 9000
+                    )
+                }
+            }
             SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> onNothingHeard()
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
                 recognizer?.cancel()
@@ -409,7 +475,7 @@ class VoiceService : Service(), RecognitionListener, TextToSpeech.OnInitListener
                     handler.postDelayed(restartListening, 1500)
                 } else {
                     endSession()
-                    toastLabel("Lỗi nhận giọng nói ($error)")
+                    toastLabel(errorText(error))
                 }
             }
         }
