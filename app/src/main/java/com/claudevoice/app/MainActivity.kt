@@ -31,13 +31,16 @@ class MainActivity : Activity() {
 
     companion object {
         /** Google packages that provide speech recognition: Speech Services, then the Google app. */
-        val GOOGLE_SPEECH_PKGS = listOf("com.google.android.tts", "com.google.android.googlequicksearchbox")
+        val GOOGLE_SPEECH_APPS = listOf(
+            "com.google.android.googlequicksearchbox" to "Google",
+            "com.google.android.tts" to "Nhận dạng và tổng hợp giọng nói của Google",
+        )
     }
 
     private lateinit var col: LinearLayout
     private lateinit var micStatus: TextView
     private lateinit var overlayStatus: TextView
-    private lateinit var googleMicStatus: TextView
+    private val googleRows = ArrayList<Triple<String, TextView, Button>>()
     private lateinit var a11yStatus: TextView
     private lateinit var claudeStatus: TextView
     private lateinit var startBtn: Button
@@ -87,15 +90,14 @@ class MainActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 33) perms.add(Manifest.permission.POST_NOTIFICATIONS)
             requestPermissions(perms.toTypedArray(), 1)
         }
-        googleMicStatus = note("")
-        button("Cấp quyền micro cho bộ nhận giọng nói Google") {
-            val pkg = GOOGLE_SPEECH_PKGS.firstOrNull { isInstalled(it) }
-            if (pkg == null) {
-                toast("Chưa cài \"Nhận dạng và tổng hợp giọng nói của Google\" trên Play Store")
-            } else {
+        // One status line + button per Google speech app: each needs its own mic permission.
+        for ((pkg, name) in GOOGLE_SPEECH_APPS) {
+            val status = note("")
+            val btn = button("Cấp quyền micro cho \"$name\"") {
                 toast("Vào Quyền › Micro › Cho phép")
                 startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")))
             }
+            googleRows.add(Triple(pkg, status, btn))
         }
         overlayStatus = note("")
         button("Cho phép hiển thị trên ứng dụng khác") {
@@ -220,23 +222,36 @@ class MainActivity : Activity() {
         false
     }
 
-    /** Google speech packages that are installed but lack the microphone permission. */
-    private fun googleSpeechMissingMic(): List<String> = GOOGLE_SPEECH_PKGS.filter {
-        isInstalled(it) && packageManager.checkPermission(Manifest.permission.RECORD_AUDIO, it) !=
-            PackageManager.PERMISSION_GRANTED
+    private fun hasMicPermission(pkg: String) =
+        packageManager.checkPermission(Manifest.permission.RECORD_AUDIO, pkg) == PackageManager.PERMISSION_GRANTED
+
+    /** Our accessibility service is switched on in system settings (it may still not be running). */
+    private fun a11yEnabledInSettings(): Boolean {
+        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+        return enabled.split(':').any { it.startsWith("$packageName/") }
     }
 
     private fun mark(ok: Boolean, t: String) = (if (ok) "✅ " else "❌ ") + t
 
     private fun refresh() {
         micStatus.text = mark(hasMic(), "Micro")
-        val anyGoogle = GOOGLE_SPEECH_PKGS.any { isInstalled(it) }
-        googleMicStatus.text = mark(
-            anyGoogle && googleSpeechMissingMic().isEmpty(),
-            if (anyGoogle) "Bộ nhận giọng nói Google có quyền micro" else "Chưa cài bộ nhận giọng nói của Google"
-        )
+        for ((pkg, status, btn) in googleRows) {
+            val name = GOOGLE_SPEECH_APPS.first { it.first == pkg }.second
+            if (!isInstalled(pkg)) {
+                status.text = "➖ Chưa cài app \"$name\""
+                btn.visibility = View.GONE
+            } else {
+                val ok = hasMicPermission(pkg)
+                status.text = mark(ok, "Micro cho \"$name\"")
+                btn.visibility = if (ok) View.GONE else View.VISIBLE
+            }
+        }
         overlayStatus.text = mark(hasOverlay(), "Hiển thị trên ứng dụng khác")
-        a11yStatus.text = mark(hasA11y(), "Trợ năng Claude Voice")
+        a11yStatus.text = when {
+            hasA11y() -> mark(true, "Trợ năng Claude Voice")
+            a11yEnabledInSettings() -> mark(false, "Trợ năng đã bật nhưng chưa chạy: tắt rồi bật lại")
+            else -> mark(false, "Trợ năng Claude Voice đang tắt (máy tự tắt sau mỗi lần cài bản mới)")
+        }
         claudeStatus.text = mark(hasClaude(), "Đã cài app Claude")
         startBtn.text = if (VoiceService.running) "Bong bóng đang chạy — mở Claude" else "Bật bong bóng & mở Claude"
     }

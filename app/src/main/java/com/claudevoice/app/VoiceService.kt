@@ -492,8 +492,8 @@ class VoiceService : Service(), TextToSpeech.OnInitListener,
         endSession()
         val msg = when {
             servicesMissingMic.isNotEmpty() ->
-                "Bộ nhận giọng nói của Google chưa có quyền Micro. Mở app Claude Voice, bấm " +
-                    "\"Cấp quyền micro cho bộ nhận giọng nói Google\"."
+                "Bộ nhận giọng nói của Google chưa có quyền Micro. Mở app Claude Voice và bấm " +
+                    "nút \"Cấp quyền micro cho ...\" bên cạnh dấu ❌."
             !hasGoogleApp() ->
                 "Máy chưa nhận được giọng tiếng Việt. Cài app \"Google\" (biểu tượng chữ G) trên Play Store."
             else ->
